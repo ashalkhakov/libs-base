@@ -200,6 +200,7 @@ GSString.m \
 GSTimSort.m \
 GSTLS.m \
 GSValue.m \
+GSXMLLibxml.m \
 GSSocksParser/GSSocksParser.m \
 GSSocksParser/GSSocksParserPrivate.m \
 GSSocksParser/GSSocks4Parser.m \

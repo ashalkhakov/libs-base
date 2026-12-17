@@ -1,4 +1,4 @@
-/* Private header for libxml2 wrapping components
+/* Private header for the NSXML classes
    Copyright (C) 2009 Free Software Foundation, Inc.
 
    Written by:  Richard Frith-Macdonald <rfm@gnu.org>
@@ -27,161 +27,35 @@
 #import "common.h"
 #import "GSPrivate.h"
 
-#ifdef	HAVE_LIBXML
-
-/* Avoid problems on systems where the xml headers use 'id'
- */
-#define	id	GSXMLID
-
-/* libxml headers */
-#include <libxml/tree.h>
-#include <libxml/entities.h>
-#include <libxml/parser.h>
-#include <libxml/parserInternals.h>
-#include <libxml/HTMLparser.h>
-#include <libxml/xmlmemory.h>
-#include <libxml/xmlsave.h>
-#include <libxml/xpath.h>
-#include <libxml/xpathInternals.h>
-
-#ifdef HAVE_LIBXSLT
-#include <libxslt/xslt.h>
-#include <libxslt/xsltInternals.h>
-#include <libxslt/transform.h>
-#include <libxslt/xsltutils.h>
-#endif /* HAVE_LIBXSLT */
-
-#undef	id
-
-#endif	/* HAVE_LIBXML */
-
 #define	EXPOSE_NSXMLDTD_IVARS	1
 #define	EXPOSE_NSXMLDTDNode_IVARS	1
 #define	EXPOSE_NSXMLDocument_IVARS	1
 #define	EXPOSE_NSXMLElement_IVARS	1
 #define	EXPOSE_NSXMLNode_IVARS	1
 
-/*
- * Macro to cast string to correct type for libxml2
- */
-#define	XMLSTRING(X)	((const unsigned char*)[X UTF8String])
-
-void cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
-BOOL ensure_oldNs(xmlNodePtr node) GS_ATTRIB_PRIVATE;
-
-inline static unsigned char *XMLStringCopy(NSString *source)
-{
-  char *xmlstr;
-  unsigned int len;
-
-  if (source == NULL)
-  {
-      return NULL;
-  }
-
-  len = [source maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
-  if (len == 0)
-    {
-      return NULL;
-    }
-
-  xmlstr = malloc(len);
-  if (xmlstr == NULL)
-    {
-      return NULL;
-    }
-
-  if (![source getCString:xmlstr maxLength:len encoding:NSUTF8StringEncoding])
-    {
-      free(xmlstr);
-      return NULL;
-    }
-
-  return (unsigned char *)xmlstr;
-}
-
-inline static NSString*
-StringFromXMLStringPtr(const unsigned char *bytes)
-{
-  NSString	*str;
-  unsigned int length;
-
-  if (bytes == NULL)
-    return @"";
-
-  length = strlen((char *)bytes);
-  str = [[NSString alloc] initWithBytes: bytes
-				       length: length
-				     encoding: NSUTF8StringEncoding];
-  return AUTORELEASE(str);
-}
-
-inline static NSString*
-StringFromXMLString(const unsigned char *bytes, unsigned length)
-{
-  NSString	*str;
-  
-  if (bytes == NULL)
-    return @"";
-
-  str = [[NSString alloc] initWithBytes: bytes
-				       length: length
-				     encoding: NSUTF8StringEncoding];
-  return AUTORELEASE(str);
-}
-
-#if defined(HAVE_LIBXML)
-
-#define	GS_XMLNODETYPE \
-union\
-{\
-  xmlDoc	*doc;\
-  xmlDtd	*dtd;\
-  xmlEntity	*entity;\
-  xmlNode	*node;\
-}
-
-#else
-#define GS_XMLNODETYPE void*
-
-#endif
-
-
 /* Instance variables for NSXMLNode.  This macro needs to be defined before
  * the NSXMLNode.h header is imported and before GSInternal.h is imported.
  *
- * The 'kind' tells us what sort of node this is.
- * The 'node' points to the underlying libxml2 node structure.
- * The 'options' field is a bitmask of options for this node.
- * The 'objectValue' is the object value set for the node.
- * The 'subNodes' array is used to retain the objects pointed to by subnodes.
+ * A node owns its tree: 'children' retains the child nodes of a document,
+ * element or DTD, and each child points back at its 'parent' without
+ * retaining it.  An element's attributes and namespaces are held the same
+ * way (see GS_NSXMLElement_IVARS).
  *
- * When we create an Objective-C object for a node we also create objects
- * for all parents up to the root object. (Reusing existing ones as we find 
- * them in the _private points of parent nodes)
- * This adds the object to the subnode array of the parent object, retaining 
- * the object in this process.
- * This means a document object will retain all the objects we have created
- * for its node tree, but we don't have to create all these objects at once.
- * When we remove an object from its parent we always call the detach method.
- * Here we unlink the libxml2 node and remove the object from its parent's
- * subnode array, This will release the object.
- * When an object gets deallocated it detaches all the subnodes, releasing
- * them in the process and then it frees the node. That way each object takes
- * care of freeing its own node, but nodes that don't have objects attached
- * to them will get freed when their parent object (e.g. the NSXMLDocument)
- * gets deallocated.
- * For namespace nodes special rules apply as they don't have a parent pointer.
- *
- * URI is probably not needed at all ... I'm not sure
+ * 'name' is the qualified name of an element, attribute or declaration,
+ * the target of a processing instruction, or the prefix of a namespace.
+ * 'URI' is the namespace URI given to an element or attribute (nil when
+ * it comes from the namespaces in scope), or a document's URI.
+ * 'objectValue' is the value of a leaf node: its string value is made
+ * from it.
  */
 #define GS_NSXMLNode_IVARS \
   NSUInteger	  	kind; \
-  GS_XMLNODETYPE	node;  \
   NSUInteger      	options; \
+  NSXMLNode		*parent; \
+  NSString		*name; \
+  NSString		*URI; \
   id              	objectValue; \
-  NSMutableArray 	*subNodes; \
-  xmlDoc		*detached; \
+  NSMutableArray 	*children; \
 
 
 /* When using the non-fragile ABI, the instance variables are exposed to the
@@ -196,36 +70,34 @@ union\
 #define	SUPERIVARS(X)	X
 #endif
 
-/* Instance variables for NSXMLDocument with/without the instance
- * variable 'inherited' from NSXMLNode.
- * This macro needs to be defined before the NSXMLDocument.h header
- * is imported and before GSInternal.h is imported.
- */
 #define GS_NSXMLDocument_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
   NSString     		*MIMEType; \
   NSInteger		contentKind; \
+  NSString		*encoding; \
+  NSString		*version; \
+  NSInteger		standalone; \
+  NSXMLDTD		*DTD; \
 
-/* Instance variables for NSXMLDTD with/without the instance
- * variable 'inherited' from NSXMLNode.
- * This macro needs to be defined before the NSXMLDTD.h header
- * is imported and before GSInternal.h is imported.
- */
-#define GS_NSXMLDTD_IVARS SUPERIVARS(GS_NSXMLNode_IVARS)
+#define GS_NSXMLDTD_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
+  NSString		*publicID; \
+  NSString		*systemID; \
 
-/* Instance variables for NSXMLDTDNode with/without the instance
- * variable 'inherited' from NSXMLNode.
- * This macro needs to be defined before the NSXMLDTDNode.h header
- * is imported and before GSInternal.h is imported.
+/* 'elementName' is the element an attribute declaration is for, and
+ * 'content' the part of a declaration after its name that no other
+ * variable holds (an element's content model, an attribute's type and
+ * default).
  */
 #define GS_NSXMLDTDNode_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
-  NSUInteger	DTDKind; \
+  NSUInteger		DTDKind; \
+  NSString		*publicID; \
+  NSString		*systemID; \
+  NSString		*notationName; \
+  NSString		*elementName; \
+  NSString		*content; \
 
-/* Instance variables for NSXMLElement with/without the instance
- * variable 'inherited' from NSXMLNode.
- * This macro needs to be defined before the NSXMLElement.h header
- * is imported and before GSInternal.h is imported.
- */
-#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS)
+#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
+  NSMutableArray	*attributes; \
+  NSMutableArray	*namespaces; \
 
 
 #import "Foundation/NSArray.h"
@@ -242,21 +114,111 @@ union\
 #import "Foundation/NSXMLDTD.h"
 #import "Foundation/NSXMLElement.h"
 
-#ifdef	HAVE_LIBXML
+@class	NSMutableString;
 
-// Private methods to manage libxml pointers...
+/* What the classes of the tree ask of one another.
+ */
 @interface NSXMLNode (Private)
-- (void *) _node;
-- (void) _setNode: (void *)_anode;
-+ (NSXMLNode *) _objectForNode: (xmlNodePtr)node;
-- (void) _addSubNode: (NSXMLNode *)subNode;
-- (void) _removeSubNode: (NSXMLNode *)subNode;
-- (id) _initWithNode: (xmlNodePtr)node kind: (NSXMLNodeKind)kind;
-- (xmlNodePtr) _childNodeAtIndex: (NSUInteger)index;
+/* Writes the receiver's XML to string, as -XMLStringWithOptions: does.
+ */
+- (void) _appendXMLToString: (NSMutableString*)string
+		    options: (NSUInteger)theOptions;
+/* Appends the text an element's string value takes from the receiver.
+ */
+- (void) _appendStringValueToString: (NSMutableString*)string;
+/* Whether the receiver may hold aNode as a child.
+ */
+- (BOOL) _acceptsChild: (NSXMLNode*)aNode;
+/* The kinds of node that may hold children keep them here.
+ */
 - (void) _insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index;
-- (void) _invalidate;
+- (void) _removeChildAtIndex: (NSUInteger)index;
+- (void) _setChildren: (NSArray*)nodes;
+/* Unlinks child from the receiver.
+ */
+- (void) _detachChild: (NSXMLNode*)child;
+/* The children written as content, one to a line when pretty printing
+ * allows; returns whether they went on lines of their own.
+ */
+- (BOOL) _appendChildrenToString: (NSMutableString*)string
+			 options: (NSUInteger)theOptions;
+/* The options the receiver was made or parsed with.
+ */
+- (NSUInteger) _options;
+- (void) _setOptions: (NSUInteger)theOptions;
+/* Sets the parent of a node being linked into or out of a tree.
+ */
+- (void) _setParent: (NSXMLNode*)aNode;
+/* The number of spaces a pretty printed line of the receiver starts with.
+ */
+- (NSUInteger) _indentation;
+/* The receiver's step in an XPath from its root.
+ */
+- (NSString*) _XPathStep;
 @end
 
-#endif /* HAVE_LIBXML */
+@interface NSXMLElement (Private)
+/* Adds attribute without checks: the reader of a parsed document uses it.
+ */
+- (void) _appendAttribute: (NSXMLNode*)attribute;
+- (void) _appendNamespace: (NSXMLNode*)aNamespace;
+/* The namespace URI bound to prefix at the receiver, or nil.
+ */
+- (NSString*) _URIForPrefix: (NSString*)prefix;
+@end
 
-#endif
+@interface NSXMLDocument (Private)
+- (void) _setVersionString: (NSString*)aString;
+/* 1 for a standalone document, 0 for one that is not, -1 if not said.
+ */
+- (void) _setStandaloneValue: (NSInteger)value;
+@end
+
+@interface NSXMLDTD (Private)
+/* The <!DOCTYPE ...> a document writes for the receiver.
+ */
+- (NSString*) _documentTypeDeclaration;
+@end
+
+@interface NSXMLDTDNode (Private)
+- (NSString*) _elementName;
+- (void) _setElementName: (NSString*)aName;
+- (NSString*) _content;
+- (void) _setContent: (NSString*)aString;
+@end
+
+/* The interfacer to libxml2: it parses XML into NSXML nodes, and runs
+ * XPath, XSLT, validation and canonicalization on a temporary libxml2 copy
+ * of an NSXML tree.  Built without libxml2, each of these fails.
+ */
+@interface GSXMLLibxml : NSObject
++ (BOOL) readData: (NSData*)data
+	  options: (NSUInteger)mask
+     intoDocument: (NSXMLDocument*)document
+	    error: (NSError**)error;
++ (BOOL) readDTDData: (NSData*)data
+	     options: (NSUInteger)mask
+	     intoDTD: (NSXMLDTD*)dtd
+	       error: (NSError**)error;
++ (NSXMLDTDNode*) DTDNodeWithXMLString: (NSString*)string;
++ (NSArray*) objectsForXPath: (NSString*)xpath
+		     context: (NSXMLNode*)node
+		   constants: (NSDictionary*)constants
+		   nodesOnly: (BOOL)nodesOnly
+		       error: (NSError**)error;
++ (NSString*) canonicalXMLStringForNode: (NSXMLNode*)node
+			       comments: (BOOL)comments;
++ (id) objectByApplyingXSLT: (NSData*)xslt
+		  arguments: (NSDictionary*)arguments
+		 toDocument: (NSXMLDocument*)document
+		      error: (NSError**)error;
++ (BOOL) validateDocument: (NSXMLDocument*)document
+		    error: (NSError**)error;
+@end
+
+/* The characters of string, escaped for XML text or for an attribute value
+ * in the quote given (0 for text).
+ */
+NSString *GSXMLEscapedString(NSString *string, unichar quote) GS_ATTRIB_PRIVATE;
+
+#endif	/* _INCLUDED_NSXMLPRIVATE_H */
