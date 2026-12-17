@@ -180,9 +180,9 @@ quietValidityMessage(void *context, const char *message, ...)
   NSString	*text = str(content);
   NSXMLNode	*node;
 
-  if (text == nil)
+  if ([text length] == 0)
     {
-      text = @"";
+      return;
     }
   if (count > 0 && NO == isCDATA)
     {
@@ -601,6 +601,8 @@ collectNotation(void *payload, void *data, const xmlChar *name)
 	   options: (NSUInteger)theOptions;
 - (xmlNodePtr) libxmlNodeFor: (NSXMLNode*)aNode;
 - (NSXMLNode*) nodeFor: (xmlNodePtr)aNode;
+- (void) copyChildrenOf: (NSXMLElement*)element into: (xmlNodePtr)x;
+- (xmlNodePtr) copyNode: (NSXMLNode*)node into: (xmlNodePtr)parent;
 @end
 
 @implementation GSXMLLibxmlCopy
@@ -668,7 +670,7 @@ namespaceFor(xmlDocPtr doc, xmlNodePtr node, NSString *prefix, NSString *uri,
   NSString	*aURI = forOutput ? nil : [attribute URI];
   xmlAttrPtr	a;
 
-  if (aURI != nil)
+  if ([aURI length] > 0)
     {
       a = xmlNewNsProp(element,
 	namespaceFor(doc, element, [attribute prefix], aURI, YES),
@@ -685,6 +687,48 @@ namespaceFor(xmlDocPtr doc, xmlNodePtr node, NSString *prefix, NSString *uri,
       NSMapInsert(nodes, attribute, a);
     }
   return a;
+}
+
+static xmlNodePtr
+newLineBreak(xmlDocPtr doc, NSUInteger level)
+{
+  NSUInteger	spaces = (level > 1) ? 4 * (level - 1) : 0;
+  NSString	*s;
+
+  s = [@"\n" stringByPaddingToLength: spaces + 1
+			  withString: @" "
+		     startingAtIndex: 0];
+  return xmlNewDocText(doc, xstr(s));
+}
+
+static BOOL
+isText(NSXMLNode *node)
+{
+  return ([node kind] == NSXMLTextKind) ? YES : NO;
+}
+
+- (void) copyChildrenOf: (NSXMLElement*)element into: (xmlNodePtr)x
+{
+  NSArray	*children = [element children];
+  NSUInteger	count = [children count];
+  BOOL		pretty;
+  NSUInteger	i;
+
+  pretty = (forOutput && (options & NSXMLNodePrettyPrint)) ? YES : NO;
+  for (i = 0; i < count; i++)
+    {
+      NSXMLNode	*n = [children objectAtIndex: i];
+
+      if (pretty && NO == isText((i == 0) ? n : [children objectAtIndex: i - 1]))
+	{
+	  appendChild(x, newLineBreak(doc, [n level]));
+	}
+      [self copyNode: n into: x];
+    }
+  if (pretty && count > 0 && NO == isText([children lastObject]))
+    {
+      appendChild(x, newLineBreak(doc, [element level]));
+    }
 }
 
 - (xmlNodePtr) copyNode: (NSXMLNode*)node into: (xmlNodePtr)parent
@@ -742,7 +786,7 @@ namespaceFor(xmlDocPtr doc, xmlNodePtr node, NSString *prefix, NSString *uri,
 			}
 		    }
 		}
-	      if (uri != nil)
+	      if ([uri length] > 0)
 		{
 		  xmlSetNs(x, namespaceFor(doc, x, [element prefix], uri, NO));
 		}
@@ -756,11 +800,7 @@ namespaceFor(xmlDocPtr doc, xmlNodePtr node, NSString *prefix, NSString *uri,
 	    {
 	      [self copyAttribute: n into: x];
 	    }
-	  e = [[element children] objectEnumerator];
-	  while ((n = [e nextObject]) != nil)
-	    {
-	      [self copyNode: n into: x];
-	    }
+	  [self copyChildrenOf: element into: x];
 	  if (forOutput && x->children == NULL
 	    && ((options & NSXMLNodeExpandEmptyElement)
 	      || 0 == ((options | [element _options])
@@ -1073,6 +1113,10 @@ replaceString(void *field, NSString *value)
 	    topNode = [self copyNode: aNode into: (xmlNodePtr)doc];
 	    break;
 	}
+      if (forOutput && doc->encoding == NULL)
+	{
+	  replaceString(&doc->encoding, @"UTF-8");
+	}
       doc->_private = aNode;
     }
   return self;
@@ -1162,64 +1206,104 @@ parseOptions(NSUInteger mask)
 }
 
 static xmlSaveCtxtPtr
-newSaveContext(xmlBufferPtr buffer, const char *encoding,
-  NSUInteger theOptions, BOOL declaration)
+newSaveContext(xmlBufferPtr buffer, const char *encoding, BOOL declaration)
 {
   int		saveOptions = 0;
-  xmlSaveCtxtPtr	ctxt;
 
 #if LIBXML_VERSION >= 20702
   saveOptions |= XML_SAVE_AS_XML;
 #endif
-  if (theOptions & NSXMLNodePrettyPrint)
-    {
-      saveOptions |= XML_SAVE_FORMAT;
-    }
   if (NO == declaration)
     {
       saveOptions |= XML_SAVE_NO_DECL;
     }
-#if LIBXML_VERSION >= 21400
-  ctxt = xmlSaveToBuffer(buffer, encoding, saveOptions);
-  if (ctxt != NULL)
-    {
-      xmlSaveSetIndentString(ctxt, "    ");
-    }
-#else
-  {
-    const char	*indent = xmlTreeIndentString;
-
-    xmlTreeIndentString = "    ";
-    ctxt = xmlSaveToBuffer(buffer, encoding, saveOptions);
-    xmlTreeIndentString = indent;
-  }
-#endif
-  return ctxt;
+  return xmlSaveToBuffer(buffer, encoding, saveOptions);
 }
 
-static void
-dumpNotations(xmlBufferPtr buffer, xmlDtdPtr dtd, const xmlChar *name)
+/* Writes declarations, each on a line of its own and indented as in a
+ * DTD when indented is YES, or else one after another.
+ */
+static NSData *
+declarationsData(NSArray *declarations, BOOL indented)
 {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  if (dtd == NULL || dtd->notations == NULL)
-    {
-      return;
-    }
-  if (name == NULL)
-    {
-      xmlDumpNotationTable(buffer, (xmlNotationTablePtr)dtd->notations);
-    }
-  else
-    {
-      xmlNotationPtr	notation = xmlGetDtdNotationDesc(dtd, name);
+  xmlBufferPtr		buffer = xmlBufferCreate();
+  xmlTextWriterPtr	w;
+  NSData		*result = nil;
 
-      if (notation != NULL)
-	{
-	  xmlDumpNotationDecl(buffer, notation);
-	}
+  if (buffer == NULL)
+    {
+      return nil;
     }
-#pragma GCC diagnostic pop
+  w = xmlNewTextWriterMemory(buffer, 0);
+  if (w != NULL)
+    {
+      NSEnumerator	*e = [declarations objectEnumerator];
+      NSXMLNode		*declaration;
+
+      while ((declaration = [e nextObject]) != nil)
+	{
+	  if (indented)
+	    {
+	      xmlTextWriterWriteRaw(w, (const xmlChar*)"    ");
+	    }
+	  writeDeclaration(w, (NSXMLDTDNode*)declaration);
+	  if (indented)
+	    {
+	      xmlTextWriterWriteRaw(w, (const xmlChar*)"\n");
+	    }
+	}
+      xmlFreeTextWriter(w);
+      result = [NSData dataWithBytes: xmlBufferContent(buffer)
+			      length: xmlBufferLength(buffer)];
+    }
+  xmlBufferFree(buffer);
+  return result;
+}
+
+/* The document type declaration of a document with dtd: its internal
+ * subset has a declaration on each line.
+ */
+static NSString *
+doctypeString(NSXMLDTD *dtd)
+{
+  xmlBufferPtr		buffer = xmlBufferCreate();
+  xmlTextWriterPtr	w;
+  NSString		*result = nil;
+
+  if (buffer == NULL)
+    {
+      return nil;
+    }
+  w = xmlNewTextWriterMemory(buffer, 0);
+  if (w != NULL)
+    {
+      NSEnumerator	*e = [[dtd children] objectEnumerator];
+      NSXMLNode		*declaration;
+      NSString		*publicID = [dtd publicID];
+      NSString		*systemID = [dtd systemID];
+
+      xmlTextWriterStartDTD(w,
+	xstr(([[dtd name] length] > 0) ? [dtd name] : @"x"),
+	xoptstr(publicID), (publicID != nil || systemID != nil)
+	? xstr((systemID == nil) ? @"" : systemID) : NULL);
+      while ((declaration = [e nextObject]) != nil)
+	{
+	  xmlTextWriterWriteRaw(w, (const xmlChar*)"\n    ");
+	  writeDeclaration(w, (NSXMLDTDNode*)declaration);
+	}
+      if ([dtd childCount] > 0)
+	{
+	  xmlTextWriterWriteRaw(w, (const xmlChar*)"\n");
+	}
+      xmlTextWriterEndDTD(w);
+      xmlFreeTextWriter(w);
+      result = AUTORELEASE([[NSString alloc]
+	initWithBytes: xmlBufferContent(buffer)
+	       length: xmlBufferLength(buffer)
+	     encoding: NSUTF8StringEncoding]);
+    }
+  xmlBufferFree(buffer);
+  return result;
 }
 
 static NSData *
@@ -1300,7 +1384,8 @@ dataFromBuffer(xmlBufferPtr buffer)
       xdoc = xmlCtxtReadMemory(ctxt, [data bytes], (int)[data length],
 	NULL, NULL, options);
       if (xdoc == NULL
-	|| (0 == (options & XML_PARSE_RECOVER) && !ctxt->wellFormed))
+	|| (0 == (options & XML_PARSE_RECOVER)
+	  && (!ctxt->wellFormed || !ctxt->nsWellFormed)))
 	{
 	  if (error != NULL)
 	    {
@@ -1420,78 +1505,76 @@ dataFromBuffer(xmlBufferPtr buffer)
   NSXMLNodeKind		kind = [node kind];
   GSXMLLibxmlCopy	*copy;
   xmlBufferPtr		buffer;
+  xmlSaveCtxtPtr	ctxt;
+  NSData		*data = nil;
   NSString		*result = nil;
 
-  if (kind == NSXMLInvalidKind)
+  switch (kind)
     {
-      return @"";
-    }
-  if (kind == NSXMLDocumentKind)
-    {
-      NSData		*data;
-      NSString		*charset = [(NSXMLDocument*)node characterEncoding];
-      NSStringEncoding	enc = 0;
+      case NSXMLInvalidKind:
+	return @"";
 
-      data = [self XMLDataForDocument: (NSXMLDocument*)node options: options];
-      if (charset != nil)
+      case NSXMLDocumentKind:
 	{
-	  enc = [GSMimeDocument encodingFromCharset: charset];
-	}
-      if (enc != 0)
-	{
-	  result = [[NSString alloc] initWithData: data encoding: enc];
-	}
-      if (result == nil)
-	{
-	  result = [[NSString alloc] initWithData: data
-					 encoding: NSUTF8StringEncoding];
-	}
-      return [AUTORELEASE(result) stringByTrimmingCharactersInSet:
-	[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    }
-  buffer = xmlBufferCreate();
-  if (buffer == NULL)
-    {
-      return nil;
-    }
-  copy = [[GSXMLLibxmlCopy alloc] initWithTop: node
-				    forOutput: YES
-				      options: options];
-  if (kind == NSXMLNotationDeclarationKind)
-    {
-      dumpNotations(buffer, copy->doc->intSubset, xstr([node name]));
-    }
-  else if (kind == NSXMLDTDKind && [[node name] length] == 0)
-    {
-      xmlSaveCtxtPtr	ctxt = newSaveContext(buffer, "UTF-8", options, NO);
-      xmlNodePtr	cur;
+	  NSString		*charset;
+	  NSStringEncoding	enc = 0;
 
-      if (ctxt != NULL)
-	{
-	  for (cur = copy->doc->intSubset->children; cur != NULL;
-	    cur = cur->next)
+	  data = [self XMLDataForDocument: (NSXMLDocument*)node
+				  options: options];
+	  charset = [(NSXMLDocument*)node characterEncoding];
+	  if (charset != nil)
 	    {
-	      xmlSaveTree(ctxt, cur);
+	      enc = [GSMimeDocument encodingFromCharset: charset];
 	    }
-	  xmlSaveClose(ctxt);
+	  if (enc != 0)
+	    {
+	      result = [[NSString alloc] initWithData: data encoding: enc];
+	    }
+	  if (result == nil)
+	    {
+	      result = [[NSString alloc] initWithData: data
+					     encoding: NSUTF8StringEncoding];
+	    }
+	  return AUTORELEASE(result);
 	}
-      dumpNotations(buffer, copy->doc->intSubset, NULL);
-    }
-  else if (copy->topNode != NULL)
-    {
-      xmlSaveCtxtPtr	ctxt = newSaveContext(buffer, "UTF-8", options, NO);
 
-      if (ctxt != NULL)
-	{
-	  xmlSaveTree(ctxt, copy->topNode);
-	  xmlSaveClose(ctxt);
-	}
+      case NSXMLDTDKind:
+	data = declarationsData([node children], YES);
+	break;
+
+      case NSXMLElementDeclarationKind:
+      case NSXMLAttributeDeclarationKind:
+      case NSXMLEntityDeclarationKind:
+      case NSXMLNotationDeclarationKind:
+	data = declarationsData([NSArray arrayWithObject: node], NO);
+	break;
+
+      default:
+	buffer = xmlBufferCreate();
+	if (buffer == NULL)
+	  {
+	    return nil;
+	  }
+	copy = [[GSXMLLibxmlCopy alloc] initWithTop: node
+					  forOutput: YES
+					    options: options];
+	ctxt = newSaveContext(buffer, "UTF-8", NO);
+	if (ctxt != NULL && copy->topNode != NULL)
+	  {
+	    xmlSaveTree(ctxt, copy->topNode);
+	  }
+	if (ctxt != NULL)
+	  {
+	    xmlSaveClose(ctxt);
+	  }
+	RELEASE(copy);
+	data = dataFromBuffer(buffer);
+	xmlBufferFree(buffer);
+	break;
     }
-  RELEASE(copy);
-  result = AUTORELEASE([[NSString alloc] initWithData: dataFromBuffer(buffer)
+  result = AUTORELEASE([[NSString alloc] initWithData: data
 					     encoding: NSUTF8StringEncoding]);
-  xmlBufferFree(buffer);
-  if (kind != NSXMLTextKind)
+  if (kind == NSXMLAttributeKind || kind == NSXMLNamespaceKind)
     {
       result = [result stringByTrimmingCharactersInSet:
 	[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1499,35 +1582,154 @@ dataFromBuffer(xmlBufferPtr buffer)
   return result;
 }
 
+/* Saves a text node with content through ctxt: escaped, or as it is when
+ * raw (libxml2's "textnoenc" text, as XSLT's disable-output-escaping).
+ */
+static void
+saveText(xmlSaveCtxtPtr ctxt, xmlDocPtr doc, NSString *content, BOOL raw)
+{
+  xmlNodePtr	t = xmlNewDocText(doc, xstr(content));
+
+  if (t != NULL)
+    {
+      if (raw)
+	{
+	  t->name = xmlStringTextNoenc;
+	}
+      xmlSaveTree(ctxt, t);
+      xmlFreeNode(t);
+    }
+}
+
+/* The XML declaration, without the line break libxml2 ends it with.
+ */
+static NSData *
+declarationData(NSXMLDocument *document, const char *encoding,
+  NSStringEncoding enc)
+{
+  xmlDocPtr	d;
+  xmlBufferPtr	buffer;
+  xmlSaveCtxtPtr	ctxt;
+  NSData	*result = nil;
+  NSString	*version = [document _versionString];
+
+  d = xmlNewDoc(xstr((version == nil) ? @"1.0" : version));
+  buffer = xmlBufferCreate();
+  if (d != NULL && buffer != NULL)
+    {
+      replaceString(&d->encoding, [document characterEncoding]);
+      d->standalone = ([document _standaloneValue] == 1) ? 1 : -1;
+      ctxt = newSaveContext(buffer, encoding, YES);
+      if (ctxt != NULL)
+	{
+	  xmlSaveDoc(ctxt, d);
+	  if (xmlSaveClose(ctxt) >= 0)
+	    {
+	      NSData	*newline = [@"\n" dataUsingEncoding: enc];
+
+	      result = dataFromBuffer(buffer);
+	      if ([newline length] > 0 && [result length] >= [newline length]
+		&& [[result subdataWithRange:
+		  NSMakeRange([result length] - [newline length],
+		    [newline length])] isEqual: newline])
+		{
+		  result = [result subdataWithRange:
+		    NSMakeRange(0, [result length] - [newline length])];
+		}
+	    }
+	}
+    }
+  if (buffer != NULL)
+    {
+      xmlBufferFree(buffer);
+    }
+  if (d != NULL)
+    {
+      xmlFreeDoc(d);
+    }
+  return result;
+}
+
 + (NSData*) XMLDataForDocument: (NSXMLDocument*)document
 		       options: (NSUInteger)options
 {
+  NSString		*charset = [document characterEncoding];
+  const char		*encoding = (charset == nil) ? NULL : [charset UTF8String];
+  NSStringEncoding	enc = 0;
+  BOOL			pretty = (options & NSXMLNodePrettyPrint) ? YES : NO;
+  NSMutableData		*result;
   GSXMLLibxmlCopy	*copy;
   xmlBufferPtr		buffer;
   xmlSaveCtxtPtr	ctxt;
   BOOL			declaration;
-  NSData		*result = nil;
+  xmlNodePtr		cur;
 
+  if (charset != nil)
+    {
+      enc = [GSMimeDocument encodingFromCharset: charset];
+    }
+  if (enc == 0)
+    {
+      enc = NSUTF8StringEncoding;
+    }
   declaration = ([document _versionString] != nil
-    || [document characterEncoding] != nil
-    || [document _standaloneValue] == 1) ? YES : NO;
+    || charset != nil || [document _standaloneValue] == 1) ? YES : NO;
+  result = [NSMutableData data];
+  if (declaration)
+    {
+      NSData	*d = declarationData(document, encoding, enc);
+
+      if (d == nil)
+	{
+	  return nil;
+	}
+      [result appendData: d];
+    }
   copy = [[GSXMLLibxmlCopy alloc] initWithTop: document
 				    forOutput: YES
 				      options: options];
   buffer = xmlBufferCreate();
-  if (buffer != NULL)
+  ctxt = (buffer == NULL) ? NULL
+    : newSaveContext(buffer, (encoding == NULL) ? "UTF-8" : encoding, NO);
+  if (ctxt == NULL)
     {
-      ctxt = newSaveContext(buffer, NULL, options, declaration);
-      if (ctxt != NULL)
+      RELEASE(copy);
+      if (buffer != NULL)
 	{
-	  xmlSaveDoc(ctxt, copy->doc);
-	  if (xmlSaveClose(ctxt) >= 0)
-	    {
-	      result = dataFromBuffer(buffer);
-	    }
+	  xmlBufferFree(buffer);
 	}
-      xmlBufferFree(buffer);
+      return nil;
     }
+  if ([document DTD] != nil)
+    {
+      if (declaration)
+	{
+	  saveText(ctxt, copy->doc, @"\n", NO);
+	}
+      saveText(ctxt, copy->doc, doctypeString([document DTD]), YES);
+      saveText(ctxt, copy->doc, @"\n", NO);
+    }
+  for (cur = copy->doc->children; cur != NULL; cur = cur->next)
+    {
+      if (cur->type == XML_DTD_NODE)
+	{
+	  continue;
+	}
+      if (pretty)
+	{
+	  saveText(ctxt, copy->doc, @"\n", NO);
+	}
+      xmlSaveTree(ctxt, cur);
+    }
+  if (xmlSaveClose(ctxt) >= 0)
+    {
+      [result appendData: dataFromBuffer(buffer)];
+    }
+  else
+    {
+      result = nil;
+    }
+  xmlBufferFree(buffer);
   RELEASE(copy);
   return result;
 }

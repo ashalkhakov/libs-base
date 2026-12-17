@@ -297,6 +297,10 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
     {
       return;
     }
+  if (root == [self rootElement])
+    {
+      return;
+    }
   if ([root parent] != nil)
     {
       [NSException raise: NSInternalInconsistencyException
@@ -304,7 +308,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 		   root,
 		   self];
     }
-  [self setChildren: nil];
+  [[self rootElement] detach];
   [self addChild: root];
 }
 
@@ -392,6 +396,10 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 {
   NSXMLNode	*old = [self childAtIndex: index];
 
+  if (theNode == old)
+    {
+      return;
+    }
   if ([theNode kind] == NSXMLElementKind && [old kind] == NSXMLElementKind)
     {
       RETAIN(old);

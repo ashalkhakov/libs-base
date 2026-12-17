@@ -51,21 +51,21 @@ int main()
   [r addChild: c1];
   [r addChild: [NSXMLElement elementWithName: @"c2" stringValue: @"y"]];
   PASS_EQUAL([r XMLStringWithOptions: NSXMLNodePrettyPrint],
-    @"<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
+    @"<r>\n<c1>\n    <d>x</d>\n</c1>\n<c2>y</c2>\n</r>",
     "pretty printing puts elements with no text among them on lines of their own");
   d = [NSXMLDocument documentWithRootElement: r];
   PASS_EQUAL([d XMLString], @"<r><c1><d>x</d></c1><c2>y</c2></r>",
     "a document without a version writes no declaration");
   PASS_EQUAL([d XMLStringWithOptions: NSXMLNodePrettyPrint],
-    @"<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
+    @"\n<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
     "a pretty printed document indents from its root");
   [d setCharacterEncoding: @"UTF-8"];
   PASS_EQUAL([d XMLString],
-    @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r><c1><d>x</d></c1><c2>y</c2></r>",
+    @"<?xml version=\"1.0\" encoding=\"UTF-8\"?><r><c1><d>x</d></c1><c2>y</c2></r>",
     "a document with an encoding writes a declaration");
   [d setStandalone: YES];
   PASS_EQUAL([d XMLString],
-    @"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    @"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     @"<r><c1><d>x</d></c1><c2>y</c2></r>",
     "a standalone document says so");
 

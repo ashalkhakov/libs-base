@@ -41,7 +41,7 @@ int main()
   data = [d XMLData];
   s = [[[NSString alloc] initWithData: data
 			     encoding: NSISOLatin1StringEncoding] autorelease];
-  PASS([s hasSuffix: @"<a>é</a>\n"] && [data length] == [s length],
+  PASS([s hasSuffix: @"<a>é</a>"] && [data length] == [s length],
     "XMLData is in the document's encoding");
 #endif
   END_SET("NSXMLDocument services")

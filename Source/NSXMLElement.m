@@ -106,6 +106,62 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
     }
 }
 
+- (void) _keepURIs
+{
+  NSEnumerator	*e;
+  NSXMLNode	*child;
+
+  if (NO == internal->hasURI)
+    {
+      NSString	*uri = [self URI];
+
+      if (uri != nil)
+	{
+	  internal->hasURI = YES;
+	  ASSIGNCOPY(internal->nodeURI, uri);
+	}
+    }
+  e = [internal->childNodes objectEnumerator];
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == NSXMLElementKind)
+	{
+	  [(NSXMLElement*)child _keepURIs];
+	}
+    }
+}
+
+- (void) _setParent: (NSXMLNode*)aNode
+{
+  NSString	*prefix = [self prefix];
+
+  if (aNode == nil && [self parent] != nil)
+    {
+      [self _keepURIs];
+    }
+  [super _setParent: aNode];
+  if (aNode != nil && NO == internal->hasURI
+    && [aNode kind] == NSXMLElementKind
+    && nil == [self namespaceForPrefix: prefix])
+    {
+      NSString	*uri = nil;
+
+      if ([[aNode prefix] isEqualToString: prefix])
+	{
+	  uri = [aNode URI];
+	}
+      if (uri == nil)
+	{
+	  uri = [(NSXMLElement*)aNode _URIForPrefix: prefix];
+	}
+      if (uri != nil)
+	{
+	  internal->hasURI = YES;
+	  ASSIGNCOPY(internal->nodeURI, uri);
+	}
+    }
+}
+
 - (NSString*) _URIForPrefix: (NSString*)prefix
 {
   NSXMLNode	*node;
@@ -282,8 +338,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   e = [mine objectEnumerator];
   while ((attribute = [e nextObject]) != nil)
     {
-      NSXMLNode	*theirs = [other attributeForName: [attribute name]];
+      NSXMLNode	*theirs;
 
+      theirs = [(NSXMLElement*)other attributeForName: [attribute name]];
       if (theirs == nil
 	|| NO == [[attribute stringValue] isEqual: [theirs stringValue]])
 	{
@@ -336,9 +393,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (NSString*) URI
 {
-  if (internal->nodeURI != nil)
+  if (internal->hasURI)
     {
-      return ([internal->nodeURI length] == 0) ? nil : internal->nodeURI;
+      return internal->nodeURI;
     }
   return [self _URIForPrefix: [self prefix]];
 }
@@ -393,6 +450,10 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 	{
 	  NSString	*uri = [child URI];
 
+	  if ([uri length] == 0)
+	    {
+	      uri = nil;
+	    }
 	  if (uri == URI || [uri isEqualToString: URI])
 	    {
 	      [results addObject: child];
@@ -408,7 +469,7 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
   if ([attribute kind] != NSXMLAttributeKind)
     {
-      [NSException raise: NSInvalidArgumentException
+      [NSException raise: NSInternalInconsistencyException
 		  format: @"[%@-%@] not an attribute",
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
     }
@@ -420,11 +481,17 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   old = [self attributeForName: [attribute name]];
   if (old != nil)
     {
+      NSUInteger	index;
+
       if ([[old stringValue] isEqualToString: [attribute stringValue]])
 	{
 	  return;
 	}
+      index = [internal->attributeNodes indexOfObjectIdenticalTo: old];
       [old detach];
+      [internal->attributeNodes insertObject: attribute atIndex: index];
+      [attribute _setParent: self];
+      return;
     }
   [self _appendAttribute: attribute];
 }
@@ -527,6 +594,10 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 	{
 	  NSString	*uri = [attribute URI];
 
+	  if ([uri length] == 0)
+	    {
+	      uri = nil;
+	    }
 	  if (uri == URI || [uri isEqualToString: URI])
 	    {
 	      return attribute;
@@ -542,7 +613,7 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
   if ([aNamespace kind] != NSXMLNamespaceKind)
     {
-      [NSException raise: NSInvalidArgumentException
+      [NSException raise: NSInternalInconsistencyException
 		  format: @"[%@-%@] not a namespace",
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
     }
@@ -554,7 +625,17 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   old = [self namespaceForPrefix: [aNamespace name]];
   if (old != nil)
     {
+      NSUInteger	index;
+
+      if ([[old stringValue] isEqualToString: [aNamespace stringValue]])
+	{
+	  return;
+	}
+      index = [internal->namespaceNodes indexOfObjectIdenticalTo: old];
       [old detach];
+      [internal->namespaceNodes insertObject: aNamespace atIndex: index];
+      [aNamespace _setParent: self];
+      return;
     }
   [self _appendNamespace: aNamespace];
 }
@@ -686,14 +767,31 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (void) replaceChildAtIndex: (NSUInteger)index withNode: (NSXMLNode*)theNode
 {
+  if (theNode == [self childAtIndex: index])
+    {
+      return;
+    }
   [self insertChild: theNode atIndex: index];
   [self removeChildAtIndex: index + 1];
+}
+
+/* Whether node is text that normalizing may join with the text around it.
+ */
+static BOOL
+isJoinable(NSXMLNode *node, BOOL preserve)
+{
+  return ([node kind] == NSXMLTextKind
+    && !(preserve && ([node _options] & NSXMLNodeIsCDATA))) ? YES : NO;
 }
 
 - (void) normalizeAdjacentTextNodesPreservingCDATA: (BOOL)preserve
 {
   NSUInteger	i = 0;
 
+  if ([self childCount] < 2)
+    {
+      return;
+    }
   while (i < [self childCount])
     {
       NSXMLNode	*child = [self childAtIndex: i];
@@ -702,35 +800,33 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 	{
 	  [(NSXMLElement*)child normalizeAdjacentTextNodesPreservingCDATA:
 	    preserve];
+	  i++;
 	}
-      else if ([child kind] == NSXMLTextKind
-	&& !(preserve && ([child _options] & NSXMLNodeIsCDATA)))
+      else if (isJoinable(child, preserve))
 	{
-	  NSMutableString	*text = nil;
+	  NSMutableString	*text = [NSMutableString string];
 
-	  while (i + 1 < [self childCount])
+	  while (i < [self childCount]
+	    && isJoinable([self childAtIndex: i], preserve))
 	    {
-	      NSXMLNode	*next = [self childAtIndex: i + 1];
-
-	      if ([next kind] != NSXMLTextKind
-		|| (preserve && ([next _options] & NSXMLNodeIsCDATA)))
-		{
-		  break;
-		}
-	      if (text == nil)
-		{
-		  text = [NSMutableString stringWithString: [child stringValue]];
-		}
-	      [text appendString: [next stringValue]];
-	      [self removeChildAtIndex: i + 1];
+	      [text appendString: [[self childAtIndex: i] stringValue]];
+	      [self removeChildAtIndex: i];
 	    }
-	  if (text != nil)
+	  if ([text length] > 0)
 	    {
-	      [child setStringValue: text];
-	      [child _setOptions: [child _options] & ~NSXMLNodeIsCDATA];
+	      NSXMLNode	*joined;
+
+	      joined = [[NSXMLNode alloc] initWithKind: NSXMLTextKind];
+	      [joined setStringValue: text];
+	      [self insertChild: joined atIndex: i];
+	      RELEASE(joined);
+	      i++;
 	    }
 	}
-      i++;
+      else
+	{
+	  i++;
+	}
     }
 }
 

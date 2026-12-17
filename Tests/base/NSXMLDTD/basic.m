@@ -45,7 +45,7 @@ int main()
       @"<!NOTATION gif SYSTEM \"image/gif\">"];
     PASS([no kind] == NSXMLNotationDeclarationKind, "a notation declaration");
     PASS_EQUAL([no systemID], @"image/gif", "has its system ID");
-    PASS_EQUAL([no XMLString], @"<!NOTATION gif SYSTEM \"image/gif\" >",
+    PASS_EQUAL([no XMLString], @"<!NOTATION gif SYSTEM \"image/gif\">",
       "and is written back");
   }
 
@@ -58,14 +58,14 @@ int main()
   PASS([d childCount] == 1 && [dtd parent] == nil,
     "a DTD set is not a child of the document");
   PASS_EQUAL([d XMLString],
-    @"<!DOCTYPE root [\n<!ELEMENT root ANY>\n]>\n<root></root>",
+    @"<!DOCTYPE root [\n    <!ELEMENT root ANY>\n]>\n<root></root>",
     "a document writes its DTD");
   PASS([[dtd elementDeclarationForName: @"root"] kind]
     == NSXMLElementDeclarationKind, "a declaration is found by name");
   [dtd setPublicID: @"-//x"];
   [dtd setSystemID: @"x.dtd"];
   PASS_EQUAL([d XMLString],
-    @"<!DOCTYPE root PUBLIC \"-//x\" \"x.dtd\" [\n<!ELEMENT root ANY>\n]>\n"
+    @"<!DOCTYPE root PUBLIC \"-//x\" \"x.dtd\" [\n    <!ELEMENT root ANY>\n]>\n"
     @"<root></root>", "with its public and system IDs");
 #endif
   END_SET("NSXMLDTD")

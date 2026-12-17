@@ -224,9 +224,7 @@ stringResolvingEntities(NSString *string)
 
   if (child == nil)
     {
-      [NSException raise: NSInvalidArgumentException
-		  format: @"[%@-%@] nil child",
-	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
+      return;
     }
   if ([child parent] != nil)
     {
@@ -242,7 +240,7 @@ stringResolvingEntities(NSString *string)
     }
   if (NO == [self _acceptsChild: child])
     {
-      [NSException raise: NSInvalidArgumentException
+      [NSException raise: NSInternalInconsistencyException
 		  format: @"[%@-%@] may not hold a child of kind %"PRIuPTR,
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd),
 	[child kind]];
@@ -477,8 +475,13 @@ stringResolvingEntities(NSString *string)
 
 + (NSString*) localNameForName: (NSString*)name
 {
-  NSRange	r = [name rangeOfString: @":"];
+  NSRange	r;
 
+  if (name == nil)
+    {
+      return nil;
+    }
+  r = [name rangeOfString: @":"];
   if (r.length == 0)
     {
       return name;
@@ -513,8 +516,13 @@ stringResolvingEntities(NSString *string)
 
 + (NSString*) prefixForName: (NSString*)name
 {
-  NSRange	r = [name rangeOfString: @":"];
+  NSRange	r;
 
+  if (name == nil)
+    {
+      return @"";
+    }
+  r = [name rangeOfString: @":"];
   if (r.length == 0)
     {
       return @"";
@@ -594,6 +602,7 @@ stringResolvingEntities(NSString *string)
 					       options: internal->options];
   ASSIGNCOPY(GSIVar(c, nodeName), internal->nodeName);
   ASSIGNCOPY(GSIVar(c, nodeURI), internal->nodeURI);
+  GSIVar(c, hasURI) = internal->hasURI;
   ASSIGN(GSIVar(c, objectValue), internal->objectValue);
   for (i = 0; i < count; i++)
     {
@@ -760,7 +769,7 @@ stringResolvingEntities(NSString *string)
       return YES;
     }
   if (NO == [other isKindOfClass: [NSXMLNode class]]
-    || [self kind] != [other kind])
+    || [self kind] != [(NSXMLNode*)other kind])
     {
       return NO;
     }
@@ -937,10 +946,11 @@ stringResolvingEntities(NSString *string)
       case NSXMLElementKind:
       case NSXMLAttributeKind:
 	return [[self class] prefixForName: internal->nodeName];
-      case NSXMLInvalidKind:
-	return nil;
-      default:
+      case NSXMLNamespaceKind:
+      case NSXMLProcessingInstructionKind:
 	return @"";
+      default:
+	return nil;
     }
 }
 
@@ -1026,7 +1036,8 @@ stringResolvingEntities(NSString *string)
     {
       case NSXMLElementKind:
       case NSXMLAttributeKind:
-	ASSIGNCOPY(internal->nodeURI, (URI == nil) ? @"" : URI);
+	internal->hasURI = YES;
+	ASSIGNCOPY(internal->nodeURI, URI);
 	break;
       case NSXMLDocumentKind:
 	ASSIGNCOPY(internal->nodeURI, URI);
@@ -1041,7 +1052,7 @@ stringResolvingEntities(NSString *string)
   switch (internal->kind)
     {
       case NSXMLAttributeKind:
-	if (internal->nodeURI == nil)
+	if (NO == internal->hasURI)
 	  {
 	    NSString	*prefix = [self prefix];
 	    NSXMLNode	*p = [self parent];
@@ -1051,7 +1062,7 @@ stringResolvingEntities(NSString *string)
 		return [(NSXMLElement*)p _URIForPrefix: prefix];
 	      }
 	  }
-	return ([internal->nodeURI length] == 0) ? nil : internal->nodeURI;
+	return internal->nodeURI;
       case NSXMLDocumentKind:
 	return internal->nodeURI;
       default:

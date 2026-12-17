@@ -54,6 +54,7 @@
   NSXMLNode		*parent; \
   NSString		*nodeName; \
   NSString		*nodeURI; \
+  BOOL			hasURI; \
   id              	objectValue; \
   NSMutableArray 	*childNodes; \
 
@@ -153,6 +154,11 @@
 /* The namespace URI bound to prefix at the receiver, or nil.
  */
 - (NSString*) _URIForPrefix: (NSString*)prefix;
+/* Each element of the receiver's subtree that has no URI of its own keeps
+ * the one it has in the tree: an element taken out of a tree keeps its
+ * namespace, as one put into a tree takes the namespace it is put in.
+ */
+- (void) _keepURIs;
 @end
 
 @interface NSXMLDocument (Private)

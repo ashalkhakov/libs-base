@@ -14,10 +14,11 @@
 	nodes, and writes, validates and runs XPath, XSLT and
 	canonicalization on a temporary copy of a tree (GSXMLLibxml.m, the
 	only file that includes its headers).  XML is written by libxml2's
-	xmlsave, a document type declaration by its xmlTextWriter.  A
-	namespace prefix is resolved from the declarations in scope when it
-	is asked for, so a node can be moved, copied or detached without the
-	tree being fixed up.
+	xmlsave, laid out as macOS lays it out, and a DTD's declarations by
+	its xmlTextWriter.  An element put into a tree takes the namespace
+	it has there and keeps it when taken out; one without looks for the
+	declarations in scope when asked.  Names, URIs, the exceptions
+	raised and the editing methods answer as on macOS.
 	* Tests/base/NSXMLNode/basic.m:
 	* Tests/base/NSXMLNode/stringValueEscaping.m:
 	Expect what macOS gives: 1.2E1 for 12, and an empty text node for an
@@ -30,7 +31,11 @@
 	* Tests/base/NSXMLDocument/parse.m:
 	* Tests/base/NSXMLDocument/services.m:
 	* Tests/base/NSXMLDTD/basic.m:
-	New tests.
+	* Tests/base/NSXMLNode/layout.m:
+	* Tests/base/NSXMLNode/names.m:
+	* Tests/base/NSXMLElement/namespaceKept.m:
+	* Tests/base/NSXMLElement/editing.m:
+	New tests, each passing on macOS.
 
 2026-12-14 Richard Frith-Macdonald <rfm@gnu.org>
 
