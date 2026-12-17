@@ -20,7 +20,9 @@ int main()
                                           error: NULL];
   other = [NSXMLNode elementWithName: @"other" children: nil attributes: nil];
   instances = [NSArray arrayWithObjects: node, other, xml, nil];
+#ifdef GNUSTEP
   test_alloc(@"NSXMLElement");
+#endif
   test_NSObject(@"NSXMLElement", instances);
   test_NSCopying(@"NSXMLElement", @"NSXMLElement", instances, NO, YES);
 

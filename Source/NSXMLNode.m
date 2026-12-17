@@ -28,10 +28,116 @@
 #define GSInternal	NSXMLNodeInternal
 
 #import "Foundation/NSCharacterSet.h"
+#import "Foundation/NSCalendarDate.h"
+#import "Foundation/NSTimeZone.h"
+#import "Foundation/NSValue.h"
 #import "Foundation/NSError.h"
 #import "NSXMLPrivate.h"
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLNode)
+
+static NSString *
+stringForObjectValue(id value)
+{
+  if (value == nil)
+    {
+      return @"";
+    }
+  if ([value isKindOfClass: [NSString class]])
+    {
+      return value;
+    }
+  if ([value isKindOfClass: [NSNumber class]])
+    {
+      double	d = [value doubleValue];
+      NSString	*s;
+      NSRange	e;
+      NSString	*mantissa;
+      int	exponent;
+
+      if (d != d)
+	{
+	  return @"NaN";
+	}
+      if (d == 0.0)
+	{
+	  return @"0E0";
+	}
+      if (d > 0.0 && d * 0.5 == d)
+	{
+	  return @"INF";
+	}
+      if (d < 0.0 && d * 0.5 == d)
+	{
+	  return @"-INF";
+	}
+      s = [NSString stringWithFormat: @"%.15E", d];
+      e = [s rangeOfString: @"E"];
+      mantissa = [s substringToIndex: e.location];
+      exponent = [[s substringFromIndex: NSMaxRange(e)] intValue];
+      while ([mantissa hasSuffix: @"0"])
+	{
+	  mantissa = [mantissa substringToIndex: [mantissa length] - 1];
+	}
+      if ([mantissa hasSuffix: @"."])
+	{
+	  mantissa = [mantissa substringToIndex: [mantissa length] - 1];
+	}
+      return [NSString stringWithFormat: @"%@E%d", mantissa, exponent];
+    }
+  if ([value isKindOfClass: [NSDate class]])
+    {
+      return [value descriptionWithCalendarFormat: @"%Y-%m-%dT%H:%M:%S"
+	timeZone: [NSTimeZone timeZoneForSecondsFromGMT: 0] locale: nil];
+    }
+  if ([value isKindOfClass: [NSData class]])
+    {
+      return [value base64EncodedStringWithOptions: 0];
+    }
+  if ([value isKindOfClass: [NSURL class]])
+    {
+      return [value absoluteString];
+    }
+  return [value description];
+}
+
+static void
+appendContent(xmlNodePtr node, NSMutableString *s)
+{
+  xmlNodePtr	child;
+
+  for (child = node->children; child != NULL; child = child->next)
+    {
+      switch (child->type)
+	{
+	  case XML_ELEMENT_NODE:
+	    appendContent(child, s);
+	    break;
+	  case XML_ENTITY_REF_NODE:
+	    {
+	      xmlChar	*content = xmlNodeGetContent(child);
+
+	      if (content != NULL)
+		{
+		  [s appendString: StringFromXMLStringPtr(content)];
+		  xmlFree(content);
+		}
+	    }
+	    break;
+	  case XML_TEXT_NODE:
+	  case XML_CDATA_SECTION_NODE:
+	  case XML_COMMENT_NODE:
+	  case XML_PI_NODE:
+	    if (child->content != NULL)
+	      {
+		[s appendString: StringFromXMLStringPtr(child->content)];
+	      }
+	    break;
+	  default:
+	    break;
+	}
+    }
+}
 
 static inline void
 gsUpdateNsDoc(xmlNsPtr ns, xmlDocPtr doc)
@@ -43,6 +149,8 @@ gsUpdateNsDoc(xmlNsPtr ns, xmlDocPtr doc)
   (void)doc;
 #endif
 }
+
+static BOOL nodeHasURI(xmlNodePtr node);
 
 void
 cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns)
@@ -86,7 +194,7 @@ cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns)
 
 	  equalPrefix = (xmlStrcmp(ns1->prefix, ns->prefix) == 0) ? YES : NO;
 
-	  if (equalPrefix
+	  if (equalPrefix && NO == nodeHasURI(node)
 	    && ((ns1->href == NULL)
 	      || (xmlStrcmp(ns1->href, ns->href) == 0)))
 	    {
@@ -105,6 +213,135 @@ cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns)
         }
     }
   cleanup_namespaces(node->next, ns);
+}
+
+static BOOL
+nodeHasURI(xmlNodePtr node)
+{
+  NSXMLNode	*o = (node == NULL) ? nil : (NSXMLNode*)node->_private;
+
+  return (o != nil && GSIVar(o, hasURI)) ? YES : NO;
+}
+
+static BOOL
+samePrefix(const xmlChar *a, const xmlChar *b)
+{
+  if (a != NULL && *a == 0)
+    {
+      a = NULL;
+    }
+  if (b != NULL && *b == 0)
+    {
+      b = NULL;
+    }
+  return xmlStrEqual(a, b) ? YES : NO;
+}
+
+xmlNsPtr
+GSXMLPlaceholderNs(xmlDocPtr doc, const xmlChar *prefix, const xmlChar *href)
+{
+  xmlNsPtr	ns;
+
+  if (prefix != NULL && *prefix == 0)
+    {
+      prefix = NULL;
+    }
+  for (ns = doc->oldNs; ns != NULL; ns = ns->next)
+    {
+      if (xmlStrEqual(ns->prefix, prefix) && xmlStrEqual(ns->href, href))
+	{
+	  return ns;
+	}
+    }
+  ns = xmlNewNs(NULL, href, prefix);
+  if (ns != NULL)
+    {
+      ns->next = doc->oldNs->next;
+      doc->oldNs->next = ns;
+    }
+  return ns;
+}
+
+xmlNsPtr
+GSXMLDeclaredNs(xmlNodePtr node, const xmlChar *prefix)
+{
+  for (; node != NULL && node->type == XML_ELEMENT_NODE; node = node->parent)
+    {
+      xmlNsPtr	cur;
+
+      for (cur = node->nsDef; cur != NULL; cur = cur->next)
+	{
+	  if (cur->href != NULL && samePrefix(cur->prefix, prefix))
+	    {
+	      return cur;
+	    }
+	}
+    }
+  return NULL;
+}
+
+xmlNsPtr
+GSXMLScopeNs(xmlNodePtr node, const xmlChar *prefix)
+{
+  if (node == NULL)
+    {
+      return NULL;
+    }
+  if (xmlStrEqual(prefix, (const xmlChar *)"xml"))
+    {
+      return xmlSearchNs(node->doc, node, prefix);
+    }
+  if (node->type == XML_ATTRIBUTE_NODE)
+    {
+      node = node->parent;
+    }
+  return GSXMLDeclaredNs(node, prefix);
+}
+
+void
+GSXMLBindWaiting(xmlNodePtr node, xmlNsPtr ns)
+{
+  xmlNodePtr	child;
+
+  for (child = node->children; child != NULL; child = child->next)
+    {
+      xmlNsPtr	cur;
+      xmlAttrPtr	attr;
+      BOOL	redeclared = NO;
+
+      if (child->type != XML_ELEMENT_NODE)
+	{
+	  continue;
+	}
+      for (cur = child->nsDef; cur != NULL; cur = cur->next)
+	{
+	  if (samePrefix(cur->prefix, ns->prefix))
+	    {
+	      redeclared = YES;
+	    }
+	}
+      if (redeclared)
+	{
+	  continue;
+	}
+      if (NO == nodeHasURI(child)
+	&& ((child->ns == NULL && ns->prefix == NULL)
+	  || (child->ns != NULL && child->ns->href == NULL
+	    && samePrefix(child->ns->prefix, ns->prefix))))
+	{
+	  child->ns = ns;
+	}
+      for (attr = child->properties; attr != NULL; attr = attr->next)
+	{
+	  if (attr->ns != NULL && attr->ns->href == NULL
+	    && samePrefix(attr->ns->prefix, ns->prefix)
+	    && NO == nodeHasURI((xmlNodePtr)attr))
+	    {
+	      attr->ns = ns;
+	    }
+	}
+      GSXMLBindWaiting(child, ns);
+    }
 }
 
 /* Move one string of a node to the document the node is joining.
@@ -248,17 +485,19 @@ ensure_oldNs(xmlNodePtr node)
 
   if (node->doc == NULL)
     {
-      /* Create a private document for this node.
-       */
-      xmlDocPtr tmp = xmlNewDoc((xmlChar *)"1.0");
-      
-      /* When node->doc is NULL, we can't use xmlDOMWrapAdoptNode (it
-       * needs sourceDoc)
-       * Just set the tree doc directly - node has no doc so no namespace
-       * conflicts
-       */
-      xmlSetTreeDoc(node, tmp);
-      newDoc = YES;
+      xmlDocPtr		tmp = xmlNewDoc((xmlChar *)"1.0");
+      xmlNodePtr	top = node;
+
+      while (top->parent != NULL)
+        {
+          top = top->parent;
+        }
+      xmlSetTreeDoc(top, tmp);
+      if (top->_private != NULL)
+        {
+          GSIVar((NSXMLNode*)top->_private, detached) = tmp;
+        }
+      newDoc = (top == node) ? YES : NO;
     }
   if (node->doc->oldNs == NULL)
     {
@@ -336,6 +575,152 @@ keep_outside_ns(xmlNodePtr top, xmlNodePtr node, BOOL siblings)
     }
 }
 
+static BOOL
+is_placeholder(xmlNsPtr ns, xmlDocPtr from, xmlDocPtr to)
+{
+  xmlNsPtr	cur;
+
+  if (ns == NULL || xmlStrEqual(ns->href, XML_XML_NAMESPACE))
+    {
+      return NO;
+    }
+  for (cur = (from == NULL) ? NULL : from->oldNs; cur != NULL; cur = cur->next)
+    {
+      if (cur == ns)
+        {
+          return YES;
+        }
+    }
+  for (cur = (to == NULL) ? NULL : to->oldNs; cur != NULL; cur = cur->next)
+    {
+      if (cur == ns)
+        {
+          return YES;
+        }
+    }
+  return NO;
+}
+
+static void
+hide_placeholder_nodes(xmlNodePtr node, NSMutableArray *hidden,
+  xmlDocPtr from, xmlDocPtr to, BOOL siblings)
+{
+  while (node != NULL)
+    {
+      if (node->type == XML_ELEMENT_NODE || node->type == XML_ATTRIBUTE_NODE)
+        {
+          if (is_placeholder(node->ns, from, to))
+            {
+              [hidden addObject: [NSValue valueWithPointer: node]];
+              [hidden addObject: [NSValue valueWithPointer: node->ns]];
+              node->ns = NULL;
+            }
+          if (node->type == XML_ELEMENT_NODE)
+            {
+              hide_placeholder_nodes((xmlNodePtr)node->properties, hidden,
+                from, to, YES);
+              hide_placeholder_nodes(node->children, hidden, from, to, YES);
+            }
+        }
+      node = siblings ? node->next : NULL;
+    }
+}
+
+static void
+copy_placeholders(xmlNodePtr from, xmlNodePtr to, xmlDocPtr fromDoc,
+  BOOL siblings)
+{
+  while (from != NULL && to != NULL)
+    {
+      if (from->type == XML_ELEMENT_NODE || from->type == XML_ATTRIBUTE_NODE)
+        {
+          if (is_placeholder(from->ns, fromDoc, NULL))
+            {
+              NSXMLNode	*o = (NSXMLNode*)from->_private;
+
+              ensure_oldNs(to);
+              to->ns = GSXMLPlaceholderNs(to->doc, from->ns->prefix,
+                from->ns->href);
+              if (o != nil && GSIVar(o, hasURI))
+                {
+                  GSIVar([NSXMLNode _objectForNode: to], hasURI) = YES;
+                }
+            }
+          else if (from->ns == NULL && to->ns == NULL)
+            {
+              NSXMLNode	*o = (NSXMLNode*)from->_private;
+
+              if (o != nil && GSIVar(o, hasURI))
+                {
+                  GSIVar([NSXMLNode _objectForNode: to], hasURI) = YES;
+                }
+            }
+          if (from->type == XML_ELEMENT_NODE)
+            {
+              copy_placeholders((xmlNodePtr)from->properties,
+                (xmlNodePtr)to->properties, fromDoc, YES);
+              copy_placeholders(from->children, to->children, fromDoc, YES);
+            }
+        }
+      if (NO == siblings)
+        {
+          break;
+        }
+      from = from->next;
+      to = to->next;
+    }
+}
+
+static void
+keep_placeholder(xmlDocPtr from, xmlNsPtr ns, xmlDocPtr to)
+{
+  xmlNsPtr	*link = &from->oldNs;
+
+  if (from == to)
+    {
+      return;
+    }
+  while (*link != NULL && *link != ns)
+    {
+      link = &(*link)->next;
+    }
+  if (*link == NULL)
+    {
+      return;
+    }
+  *link = ns->next;
+  ns->next = NULL;
+  link = &to->oldNs;
+  while (*link != NULL)
+    {
+      link = &(*link)->next;
+    }
+  *link = ns;
+}
+
+void
+GSXMLKeepPlaceholders(xmlNodePtr node, xmlDocPtr from, xmlDocPtr to,
+  BOOL siblings)
+{
+  while (node != NULL && from != NULL && to != NULL && from != to)
+    {
+      if (node->type == XML_ELEMENT_NODE || node->type == XML_ATTRIBUTE_NODE)
+        {
+          if (node->ns != NULL)
+            {
+              keep_placeholder(from, node->ns, to);
+            }
+          if (node->type == XML_ELEMENT_NODE)
+            {
+              GSXMLKeepPlaceholders((xmlNodePtr)node->properties, from, to,
+                YES);
+              GSXMLKeepPlaceholders(node->children, from, to, YES);
+            }
+        }
+      node = siblings ? node->next : NULL;
+    }
+}
+
 #if LIBXML_VERSION >= 20620 && LIBXML_VERSION < 21200
 static BOOL
 ns_in_scope(xmlNodePtr node, xmlNsPtr ns)
@@ -404,6 +789,8 @@ declare_placeholders(xmlNodePtr parent)
     }
   return count;
 }
+
+
 
 /* Remove the copies declare_placeholders() made, pointing the nodes of
  * child that adoption bound to one back at its placeholder.
@@ -756,6 +1143,1019 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
   return NO;
 }
 
+xmlDocPtr
+GSXMLNewOutputDocument(void)
+{
+  xmlDocPtr	doc = xmlNewDoc((const xmlChar *)"1.0");
+
+  doc->encoding = xmlStrdup((const xmlChar *)"UTF-8");
+  return doc;
+}
+
+static void
+outputAppend(xmlNodePtr parent, xmlNodePtr child)
+{
+  child->parent = parent;
+  if (parent->last != NULL)
+    {
+      parent->last->next = child;
+      child->prev = parent->last;
+    }
+  else
+    {
+      parent->children = child;
+    }
+  parent->last = child;
+}
+
+static xmlNodePtr
+outputLineBreak(xmlDocPtr doc, NSUInteger level)
+{
+  NSUInteger	spaces = (level > 1) ? 4 * (level - 1) : 0;
+  NSString	*s;
+
+  s = [@"\n" stringByPaddingToLength: spaces + 1
+			  withString: @" "
+		     startingAtIndex: 0];
+  return xmlNewDocText(doc, XMLSTRING(s));
+}
+
+static BOOL
+outputIsText(NSXMLNode *node)
+{
+  return ([node kind] == NSXMLTextKind) ? YES : NO;
+}
+
+static void
+outputChildren(NSXMLNode *element, xmlDocPtr doc, xmlNodePtr x,
+  NSUInteger options)
+{
+  NSArray	*children = [element children];
+  NSUInteger	count = [children count];
+  BOOL		pretty = (options & NSXMLNodePrettyPrint) ? YES : NO;
+  NSUInteger	i;
+
+  for (i = 0; i < count; i++)
+    {
+      NSXMLNode	*n = [children objectAtIndex: i];
+
+      if (pretty
+	&& NO == outputIsText((i == 0) ? n : [children objectAtIndex: i - 1]))
+	{
+	  outputAppend(x, outputLineBreak(doc, [n level]));
+	}
+      GSXMLOutputNode(n, doc, x, options);
+    }
+  if (pretty && count > 0 && NO == outputIsText([children lastObject]))
+    {
+      outputAppend(x, outputLineBreak(doc, [element level]));
+    }
+}
+
+void
+GSXMLOutputNode(NSXMLNode *node, xmlDocPtr doc, xmlNodePtr parent,
+  NSUInteger options)
+{
+  xmlNodePtr	source = [node _node];
+  NSString	*value;
+  xmlNodePtr	x = NULL;
+
+  switch ([node kind])
+    {
+      case NSXMLElementKind:
+	{
+	  NSEnumerator	*e;
+	  NSXMLNode	*n;
+
+	  x = xmlNewDocNode(doc, NULL, XMLSTRING([node name]), NULL);
+	  outputAppend(parent, x);
+	  e = [[(NSXMLElement*)node namespaces] objectEnumerator];
+	  while ((n = [e nextObject]) != nil)
+	    {
+	      NSString	*prefix = [n name];
+
+	      xmlNewNs(x, XMLSTRING([n stringValue]),
+		([prefix length] > 0) ? XMLSTRING(prefix) : NULL);
+	    }
+	  e = [[(NSXMLElement*)node attributes] objectEnumerator];
+	  while ((n = [e nextObject]) != nil)
+	    {
+	      xmlNewProp(x, XMLSTRING([n name]), XMLSTRING([n stringValue]));
+	    }
+	  outputChildren(node, doc, x, options);
+	  if (x->children == NULL
+	    && ((options & NSXMLNodeExpandEmptyElement)
+	      || 0 == ((options | GSIVar(node, options))
+		& NSXMLNodeCompactEmptyElement)))
+	    {
+	      outputAppend(x, xmlNewDocText(doc, (const xmlChar *)""));
+	    }
+	}
+	break;
+
+      case NSXMLTextKind:
+	value = [node stringValue];
+	if (source != NULL && source->type == XML_CDATA_SECTION_NODE)
+	  {
+	    const char	*s = [value UTF8String];
+
+	    x = xmlNewCDataBlock(doc, (const xmlChar *)s, (int)strlen(s));
+	  }
+	else
+	  {
+	    x = xmlNewDocText(doc, XMLSTRING(value));
+	  }
+	outputAppend(parent, x);
+	break;
+
+      case NSXMLCommentKind:
+	x = xmlNewDocComment(doc, XMLSTRING([node stringValue]));
+	outputAppend(parent, x);
+	break;
+
+      case NSXMLProcessingInstructionKind:
+	value = [node stringValue];
+	x = xmlNewDocPI(doc, XMLSTRING([node name]),
+	  ([value length] > 0) ? XMLSTRING(value) : NULL);
+	outputAppend(parent, x);
+	break;
+
+      default:
+	break;
+    }
+}
+
+NSData *
+GSXMLSavedNode(xmlNodePtr node, const char *encoding)
+{
+  xmlBufferPtr		buffer = xmlBufferCreate();
+  xmlSaveCtxtPtr	ctxt;
+  int			saveOptions = XML_SAVE_NO_DECL;
+  NSData		*result = nil;
+
+  if (buffer == NULL)
+    {
+      return nil;
+    }
+#if LIBXML_VERSION >= 20702
+  saveOptions |= XML_SAVE_AS_XML;
+#endif
+  ctxt = xmlSaveToBuffer(buffer, encoding, saveOptions);
+  if (ctxt != NULL)
+    {
+      xmlSaveTree(ctxt, node);
+      if (xmlSaveClose(ctxt) >= 0)
+	{
+	  result = [NSData dataWithBytes: xmlBufferContent(buffer)
+				  length: xmlBufferLength(buffer)];
+	}
+    }
+  xmlBufferFree(buffer);
+  return result;
+}
+
+static xmlChar *
+dupString(const xmlChar *s)
+{
+  return (s == NULL) ? NULL : xmlStrdup(s);
+}
+
+static void
+freeString(const xmlChar *s, xmlDocPtr doc)
+{
+  if (s != NULL
+    && (doc == NULL || doc->dict == NULL || !xmlDictOwns(doc->dict, s)))
+    {
+      xmlFree((xmlChar *)s);
+    }
+}
+
+static BOOL
+isParameterEntity(xmlEntityPtr e)
+{
+  return (e->etype == XML_INTERNAL_PARAMETER_ENTITY
+    || e->etype == XML_EXTERNAL_PARAMETER_ENTITY) ? YES : NO;
+}
+
+static void
+quietDeclarationError(void *userData, xmlErrorPtr error)
+{
+}
+
+static void
+unlinkDeclaration(xmlNodePtr n)
+{
+  xmlNodePtr	p = n->parent;
+
+  if (p != NULL)
+    {
+      if (p->children == n)
+	{
+	  p->children = n->next;
+	}
+      if (p->last == n)
+	{
+	  p->last = n->prev;
+	}
+    }
+  if (n->prev != NULL)
+    {
+      n->prev->next = n->next;
+    }
+  if (n->next != NULL)
+    {
+      n->next->prev = n->prev;
+    }
+  n->parent = NULL;
+  n->prev = NULL;
+  n->next = NULL;
+}
+
+static void
+linkDeclaration(xmlNodePtr n, xmlDtdPtr dtd, xmlNodePtr before)
+{
+  n->parent = (xmlNodePtr)dtd;
+  n->doc = dtd->doc;
+  if (before == NULL)
+    {
+      n->prev = dtd->last;
+      n->next = NULL;
+      if (dtd->last != NULL)
+	{
+	  dtd->last->next = n;
+	}
+      else
+	{
+	  dtd->children = n;
+	}
+      dtd->last = n;
+    }
+  else
+    {
+      n->next = before;
+      n->prev = before->prev;
+      if (before->prev != NULL)
+	{
+	  before->prev->next = n;
+	}
+      else
+	{
+	  dtd->children = n;
+	}
+      before->prev = n;
+    }
+}
+
+static xmlHashTablePtr
+tableOf(xmlDtdPtr dtd, xmlNodePtr n, BOOL create)
+{
+  void		**slot;
+  xmlDictPtr	dict = (dtd->doc == NULL) ? NULL : dtd->doc->dict;
+
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	slot = &dtd->elements;
+	break;
+      case XML_ATTRIBUTE_DECL:
+	slot = &dtd->attributes;
+	break;
+      case XML_ENTITY_DECL:
+	slot = isParameterEntity((xmlEntityPtr)n) ? &dtd->pentities
+	  : &dtd->entities;
+	break;
+      case XML_NOTATION_NODE:
+	slot = &dtd->notations;
+	break;
+      default:
+	return NULL;
+    }
+  if (*slot == NULL && create)
+    {
+      *slot = xmlHashCreateDict(0, dict);
+    }
+  return (xmlHashTablePtr)*slot;
+}
+
+static BOOL
+isHashed(xmlDtdPtr dtd, xmlNodePtr n)
+{
+  xmlHashTablePtr	table = tableOf(dtd, n, NO);
+
+  if (table == NULL)
+    {
+      return NO;
+    }
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	return xmlHashLookup2(table, n->name,
+	  ((xmlElementPtr)n)->prefix) == (void*)n ? YES : NO;
+      case XML_ATTRIBUTE_DECL:
+	return xmlHashLookup3(table, n->name, ((xmlAttributePtr)n)->prefix,
+	  ((xmlAttributePtr)n)->elem) == (void*)n ? YES : NO;
+      case XML_ENTITY_DECL:
+	return xmlHashLookup(table, n->name) == (void*)n ? YES : NO;
+      default:
+	return NO;
+    }
+}
+
+static void
+freeTableEntry(xmlNodePtr n)
+{
+  xmlHashTablePtr	table = xmlHashCreate(1);
+
+  xmlHashAddEntry(table, (const xmlChar *)"x", n);
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	xmlFreeElementTable(table);
+	break;
+      case XML_ATTRIBUTE_DECL:
+	xmlFreeAttributeTable(table);
+	break;
+      case XML_ENTITY_DECL:
+	xmlFreeEntitiesTable(table);
+	break;
+      default:
+	xmlFreeNotationTable(table);
+	break;
+    }
+}
+
+static void
+freeNotationNode(xmlNodePtr n)
+{
+  xmlEntityPtr	e = (xmlEntityPtr)n;
+
+  freeString(e->name, e->doc);
+  freeString(e->ExternalID, e->doc);
+  freeString(e->SystemID, e->doc);
+  xmlFree(e);
+}
+
+static void
+unhashDeclaration(xmlDtdPtr dtd, xmlNodePtr n)
+{
+  xmlHashTablePtr	table;
+
+  if (n->type == XML_NOTATION_NODE)
+    {
+      xmlNotationPtr	notation;
+
+      table = tableOf(dtd, n, NO);
+      notation = (table == NULL) ? NULL
+	: (xmlNotationPtr)xmlHashLookup(table, n->name);
+      if (notation != NULL)
+	{
+	  xmlHashRemoveEntry(table, n->name, NULL);
+	  freeTableEntry((xmlNodePtr)notation);
+	}
+      return;
+    }
+  if (NO == isHashed(dtd, n))
+    {
+      return;
+    }
+  table = tableOf(dtd, n, NO);
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	xmlHashRemoveEntry2(table, n->name, ((xmlElementPtr)n)->prefix, NULL);
+	break;
+      case XML_ATTRIBUTE_DECL:
+	{
+	  xmlAttributePtr	a = (xmlAttributePtr)n;
+	  xmlElementPtr		owner = xmlGetDtdElementDesc(dtd, a->elem);
+
+	  xmlHashRemoveEntry3(table, a->name, a->prefix, a->elem, NULL);
+	  if (owner != NULL)
+	    {
+	      xmlAttributePtr	*link = &owner->attributes;
+
+	      while (*link != NULL)
+		{
+		  if (*link == a)
+		    {
+		      *link = a->nexth;
+		      break;
+		    }
+		  link = &(*link)->nexth;
+		}
+	    }
+	  a->nexth = NULL;
+	}
+	break;
+      default:
+	xmlHashRemoveEntry(table, n->name, NULL);
+	break;
+    }
+}
+
+static void
+hashDeclaration(xmlDtdPtr dtd, xmlNodePtr n)
+{
+  xmlHashTablePtr	table = tableOf(dtd, n, YES);
+
+  if (table == NULL)
+    {
+      return;
+    }
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	{
+	  xmlElementPtr	e = (xmlElementPtr)n;
+	  xmlElementPtr	old = xmlHashLookup2(table, e->name, e->prefix);
+
+	  if (old != NULL && old->parent == NULL
+	    && old->etype == XML_ELEMENT_TYPE_UNDEFINED)
+	    {
+	      e->attributes = old->attributes;
+	      old->attributes = NULL;
+	      xmlHashRemoveEntry2(table, e->name, e->prefix, NULL);
+	      freeTableEntry((xmlNodePtr)old);
+	      old = NULL;
+	    }
+	  if (old == NULL)
+	    {
+	      xmlHashAddEntry2(table, e->name, e->prefix, e);
+	    }
+	}
+	break;
+      case XML_ATTRIBUTE_DECL:
+	{
+	  xmlAttributePtr	a = (xmlAttributePtr)n;
+
+	  if (xmlHashLookup3(table, a->name, a->prefix, a->elem) == NULL
+	    && xmlHashAddEntry3(table, a->name, a->prefix, a->elem, a) == 0)
+	    {
+	      xmlElementPtr	owner = xmlGetDtdElementDesc(dtd, a->elem);
+
+	      if (owner != NULL)
+		{
+		  a->nexth = owner->attributes;
+		  owner->attributes = a;
+		}
+	    }
+	}
+	break;
+      case XML_ENTITY_DECL:
+	if (xmlHashLookup(table, n->name) == NULL)
+	  {
+	    xmlHashAddEntry(table, n->name, n);
+	  }
+	break;
+      case XML_NOTATION_NODE:
+	{
+	  xmlEntityPtr	e = (xmlEntityPtr)n;
+
+	  if ((e->ExternalID != NULL || e->SystemID != NULL)
+	    && xmlHashLookup(table, n->name) == NULL)
+	    {
+	      xmlStructuredErrorFunc	handler = xmlStructuredError;
+	      void			*context = xmlStructuredErrorContext;
+
+	      xmlSetStructuredErrorFunc(NULL,
+		(xmlStructuredErrorFunc)quietDeclarationError);
+	      xmlAddNotationDecl(NULL, dtd, e->name, e->ExternalID,
+		e->SystemID);
+	      xmlSetStructuredErrorFunc(context, handler);
+	    }
+	}
+	break;
+      default:
+	break;
+    }
+}
+
+static xmlElementContentPtr
+copyContent(xmlElementContentPtr c, xmlElementContentPtr parent)
+{
+  xmlElementContentPtr	r;
+
+  if (c == NULL)
+    {
+      return NULL;
+    }
+  r = xmlNewDocElementContent(NULL,
+    (c->type == XML_ELEMENT_CONTENT_ELEMENT) ? c->name : NULL, c->type);
+  if (r == NULL)
+    {
+      return NULL;
+    }
+  r->ocur = c->ocur;
+  r->prefix = dupString(c->prefix);
+  r->parent = parent;
+  r->c1 = copyContent(c->c1, r);
+  r->c2 = copyContent(c->c2, r);
+  return r;
+}
+
+static xmlNodePtr
+newDeclaration(xmlElementType type, const xmlChar *name)
+{
+  size_t	size;
+  xmlNodePtr	n;
+
+  switch (type)
+    {
+      case XML_ELEMENT_DECL:
+	size = sizeof(xmlElement);
+	break;
+      case XML_ATTRIBUTE_DECL:
+	size = sizeof(xmlAttribute);
+	break;
+      default:
+	size = sizeof(xmlEntity);
+	break;
+    }
+  n = (xmlNodePtr)xmlMalloc(size);
+  memset(n, 0, size);
+  n->type = type;
+  n->name = xmlStrdup((name == NULL) ? (const xmlChar *)"" : name);
+  return n;
+}
+
+static xmlNodePtr
+copyDeclaration(xmlNodePtr src, xmlDocPtr doc)
+{
+  xmlNodePtr	n;
+
+  switch (src->type)
+    {
+      case XML_ELEMENT_DECL:
+	{
+	  xmlElementPtr	s = (xmlElementPtr)src;
+	  xmlElementPtr	e;
+
+	  n = newDeclaration(XML_ELEMENT_DECL, s->name);
+	  e = (xmlElementPtr)n;
+	  e->prefix = dupString(s->prefix);
+	  e->etype = s->etype;
+	  e->content = copyContent(s->content, NULL);
+	}
+	break;
+      case XML_ATTRIBUTE_DECL:
+	{
+	  xmlAttributePtr	s = (xmlAttributePtr)src;
+	  xmlAttributePtr	a;
+
+	  n = newDeclaration(XML_ATTRIBUTE_DECL, s->name);
+	  a = (xmlAttributePtr)n;
+	  a->prefix = dupString(s->prefix);
+	  a->elem = dupString(s->elem);
+	  a->atype = s->atype;
+	  a->def = s->def;
+	  a->defaultValue = dupString(s->defaultValue);
+	  a->tree = (s->tree == NULL) ? NULL : xmlCopyEnumeration(s->tree);
+	}
+	break;
+      case XML_ENTITY_DECL:
+      case XML_NOTATION_NODE:
+	{
+	  xmlEntityPtr	s = (xmlEntityPtr)src;
+	  xmlEntityPtr	e;
+
+	  n = newDeclaration(src->type, s->name);
+	  e = (xmlEntityPtr)n;
+	  e->ExternalID = dupString(s->ExternalID);
+	  e->SystemID = dupString(s->SystemID);
+	  if (src->type == XML_ENTITY_DECL)
+	    {
+	      e->etype = s->etype;
+	      e->content = dupString(s->content);
+	      e->length = (s->content == NULL) ? 0 : xmlStrlen(s->content);
+	      e->orig = dupString(s->orig);
+	      e->URI = dupString(s->URI);
+	    }
+	}
+	break;
+      default:
+	n = xmlDocCopyNode(src, doc, 1);
+	break;
+    }
+  if (n != NULL)
+    {
+      n->doc = doc;
+    }
+  return n;
+}
+
+xmlNodePtr
+GSXMLAddDeclaration(xmlNodePtr src, xmlDtdPtr dtd, xmlNodePtr before)
+{
+  xmlNodePtr	n = copyDeclaration(src, dtd->doc);
+
+  if (n != NULL)
+    {
+      linkDeclaration(n, dtd, before);
+      hashDeclaration(dtd, n);
+    }
+  return n;
+}
+
+static xmlNodePtr
+addNotation(xmlDtdPtr dtd, xmlNotationPtr notation)
+{
+  xmlEntityPtr	e;
+
+  e = (xmlEntityPtr)newDeclaration(XML_NOTATION_NODE, notation->name);
+  e->ExternalID = dupString(notation->PublicID);
+  e->SystemID = dupString(notation->SystemID);
+  linkDeclaration((xmlNodePtr)e, dtd, NULL);
+  return (xmlNodePtr)e;
+}
+
+static void
+addNotationNode(void *payload, void *data, const xmlChar *name)
+{
+  xmlDtdPtr	dtd = (xmlDtdPtr)data;
+
+  hashDeclaration(dtd, addNotation(dtd, (xmlNotationPtr)payload));
+}
+
+void
+GSXMLAddNotationNodes(xmlDtdPtr dtd, xmlDtdPtr from)
+{
+  if (from->notations != NULL)
+    {
+      xmlHashScan((xmlHashTablePtr)from->notations,
+	(xmlHashScanner)addNotationNode, dtd);
+    }
+}
+
+void
+GSXMLRemoveDeclaration(xmlNodePtr n)
+{
+  xmlNodePtr	p = n->parent;
+
+  if (p != NULL && p->type == XML_DTD_NODE)
+    {
+      unhashDeclaration((xmlDtdPtr)p, n);
+    }
+  unlinkDeclaration(n);
+  n->_private = NULL;
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+      case XML_ATTRIBUTE_DECL:
+      case XML_ENTITY_DECL:
+	freeTableEntry(n);
+	break;
+      case XML_NOTATION_NODE:
+	freeNotationNode(n);
+	break;
+      default:
+	xmlFreeNode(n);
+	break;
+    }
+}
+
+static void
+freeUnhashed(xmlDtdPtr dtd)
+{
+  xmlNodePtr	cur;
+  xmlNodePtr	next;
+
+  if (dtd == NULL)
+    {
+      return;
+    }
+  for (cur = dtd->children; cur != NULL; cur = next)
+    {
+      next = cur->next;
+      if (cur->type == XML_NOTATION_NODE)
+	{
+	  unlinkDeclaration(cur);
+	  freeNotationNode(cur);
+	}
+      else if ((cur->type == XML_ELEMENT_DECL
+	|| cur->type == XML_ATTRIBUTE_DECL || cur->type == XML_ENTITY_DECL)
+	&& NO == isHashed(dtd, cur))
+	{
+	  unlinkDeclaration(cur);
+	  freeTableEntry(cur);
+	}
+    }
+}
+
+static xmlDtdPtr
+unhashedParent(xmlNodePtr n)
+{
+  xmlDtdPtr	dtd = NULL;
+
+  if (n->parent != NULL && n->parent->type == XML_DTD_NODE)
+    {
+      dtd = (xmlDtdPtr)n->parent;
+      unhashDeclaration(dtd, n);
+    }
+  return dtd;
+}
+
+void
+GSXMLSetDeclarationType(xmlNodePtr n, int type)
+{
+  xmlDtdPtr	dtd = unhashedParent(n);
+
+  switch (n->type)
+    {
+      case XML_ELEMENT_DECL:
+	((xmlElementPtr)n)->etype = (xmlElementTypeVal)type;
+	break;
+      case XML_ATTRIBUTE_DECL:
+	((xmlAttributePtr)n)->atype = (xmlAttributeType)type;
+	break;
+      case XML_ENTITY_DECL:
+	((xmlEntityPtr)n)->etype = (xmlEntityType)type;
+	break;
+      default:
+	break;
+    }
+  if (dtd != NULL)
+    {
+      hashDeclaration(dtd, n);
+    }
+}
+
+void
+GSXMLSetDeclarationField(xmlNodePtr n, const xmlChar **field, NSString *value)
+{
+  xmlDtdPtr	dtd = unhashedParent(n);
+
+  freeString(*field, n->doc);
+  *field = (value == nil) ? NULL : XMLStringCopy(value);
+  if (dtd != NULL)
+    {
+      hashDeclaration(dtd, n);
+    }
+}
+
+void
+GSXMLFreeDocument(xmlDocPtr doc)
+{
+  freeUnhashed(doc->intSubset);
+  if (doc->extSubset != doc->intSubset)
+    {
+      freeUnhashed(doc->extSubset);
+    }
+  xmlFreeDoc(doc);
+}
+
+void
+GSXMLFreeDTD(xmlDtdPtr dtd)
+{
+  if (dtd->doc != NULL && dtd->doc->intSubset == dtd)
+    {
+      dtd->doc->intSubset = NULL;
+    }
+  if (dtd->doc != NULL && dtd->doc->extSubset == dtd)
+    {
+      dtd->doc->extSubset = NULL;
+    }
+  xmlUnlinkNode((xmlNodePtr)dtd);
+  freeUnhashed(dtd);
+  xmlFreeDtd(dtd);
+}
+
+xmlDocPtr
+GSXMLNewHolder(const xmlChar *name, const xmlChar *publicID,
+  const xmlChar *systemID)
+{
+  xmlDocPtr	doc = xmlNewDoc((const xmlChar *)"1.0");
+  xmlDtdPtr	dtd = xmlCreateIntSubset(doc, name, publicID, systemID);
+
+  doc->children = NULL;
+  doc->last = NULL;
+  dtd->parent = NULL;
+  dtd->prev = NULL;
+  dtd->next = NULL;
+  return doc;
+}
+
+static BOOL
+isDeclaration(xmlNodePtr n)
+{
+  return (n->type == XML_ELEMENT_DECL || n->type == XML_ATTRIBUTE_DECL
+    || n->type == XML_ENTITY_DECL || n->type == XML_NOTATION_NODE)
+    ? YES : NO;
+}
+
+static BOOL
+isHolderDTD(xmlNodePtr p)
+{
+  return (p != NULL && p->type == XML_DTD_NODE && p->_private == NULL
+    && p->parent == NULL) ? YES : NO;
+}
+
+xmlDtdPtr
+GSXMLParseDTD(NSData *data)
+{
+  xmlParserInputBufferPtr	input;
+  xmlStructuredErrorFunc	handler = xmlStructuredError;
+  void				*context = xmlStructuredErrorContext;
+  xmlDtdPtr			dtd;
+
+  input = xmlParserInputBufferCreateMem([data bytes], (int)[data length],
+    XML_CHAR_ENCODING_NONE);
+  if (input == NULL)
+    {
+      return NULL;
+    }
+  xmlResetLastError();
+  xmlSetStructuredErrorFunc(NULL,
+    (xmlStructuredErrorFunc)quietDeclarationError);
+  dtd = xmlIOParseDTD(NULL, input, XML_CHAR_ENCODING_NONE);
+  xmlSetStructuredErrorFunc(context, handler);
+  return dtd;
+}
+
+void
+GSXMLCopyDeclarations(xmlDtdPtr from, xmlDtdPtr to)
+{
+  xmlNodePtr	cur;
+
+  for (cur = from->children; cur != NULL; cur = cur->next)
+    {
+      if (cur->type == XML_ELEMENT_DECL || cur->type == XML_ATTRIBUTE_DECL
+	|| cur->type == XML_ENTITY_DECL || cur->type == XML_NOTATION_NODE
+	|| cur->type == XML_COMMENT_NODE || cur->type == XML_PI_NODE)
+	{
+	  GSXMLAddDeclaration(cur, to, NULL);
+	}
+    }
+}
+
+static NSString *
+declarationValue(xmlNodePtr n)
+{
+  if (n->type == XML_ELEMENT_DECL)
+    {
+      xmlElementPtr	e = (xmlElementPtr)n;
+      char		buf[5000];
+
+      switch (e->etype)
+	{
+	  case XML_ELEMENT_TYPE_EMPTY:
+	    return @"EMPTY";
+	  case XML_ELEMENT_TYPE_ANY:
+	    return @"ANY";
+	  case XML_ELEMENT_TYPE_MIXED:
+	  case XML_ELEMENT_TYPE_ELEMENT:
+	    buf[0] = 0;
+	    if (e->content != NULL)
+	      {
+		xmlSnprintfElementContent(buf, sizeof(buf), e->content, 1);
+	      }
+	    return [NSString stringWithUTF8String: buf];
+	  default:
+	    return @"";
+	}
+    }
+  if (n->type == XML_ENTITY_DECL)
+    {
+      xmlEntityPtr	e = (xmlEntityPtr)n;
+
+      if (e->SystemID == NULL && e->content != NULL
+	&& e->etype != XML_EXTERNAL_GENERAL_UNPARSED_ENTITY)
+	{
+	  return StringFromXMLStringPtr(e->content);
+	}
+    }
+  return @"";
+}
+
+static void
+setDeclarationValue(xmlNodePtr n, NSString *value)
+{
+  if (n->type == XML_ENTITY_DECL)
+    {
+      xmlEntityPtr	e = (xmlEntityPtr)n;
+
+      freeString(e->content, e->doc);
+      freeString(e->orig, e->doc);
+      e->orig = NULL;
+      e->content = (value == nil) ? NULL : XMLStringCopy(value);
+      e->length = (e->content == NULL) ? 0 : xmlStrlen(e->content);
+    }
+  else if (n->type == XML_ELEMENT_DECL && [value length] > 0)
+    {
+      xmlElementPtr	e = (xmlElementPtr)n;
+      xmlBufferPtr	b = xmlBufferCreate();
+      xmlTextWriterPtr	w = (b == NULL) ? NULL : xmlNewTextWriterMemory(b, 0);
+      xmlDtdPtr		parsed = NULL;
+      xmlNodePtr	cur;
+
+      if (w != NULL)
+	{
+	  xmlTextWriterWriteDTDElement(w, (*e->name == 0)
+	    ? (const xmlChar *)"x" : e->name, XMLSTRING(value));
+	  xmlFreeTextWriter(w);
+	  parsed = GSXMLParseDTD([NSData dataWithBytes: xmlBufferContent(b)
+						length: xmlBufferLength(b)]);
+	}
+      if (b != NULL)
+	{
+	  xmlBufferFree(b);
+	}
+      for (cur = (parsed == NULL) ? NULL : parsed->children; cur != NULL;
+	cur = cur->next)
+	{
+	  if (cur->type == XML_ELEMENT_DECL)
+	    {
+	      xmlElementPtr	p = (xmlElementPtr)cur;
+
+	      xmlFreeDocElementContent(e->doc, e->content);
+	      e->content = copyContent(p->content, NULL);
+	      e->etype = p->etype;
+	      break;
+	    }
+	}
+      if (parsed != NULL)
+	{
+	  xmlFreeDtd(parsed);
+	}
+    }
+}
+
+static void
+setDeclarationName(xmlNodePtr n, NSString *name)
+{
+  xmlDtdPtr	dtd = NULL;
+  const xmlChar	*s = XMLSTRING((name == nil) ? @"" : name);
+
+  if (n->parent != NULL && n->parent->type == XML_DTD_NODE)
+    {
+      dtd = (xmlDtdPtr)n->parent;
+      unhashDeclaration(dtd, n);
+    }
+  freeString(n->name, n->doc);
+  if (n->type == XML_ELEMENT_DECL || n->type == XML_ATTRIBUTE_DECL)
+    {
+      const xmlChar	**prefixField;
+      xmlChar		*prefix = NULL;
+      xmlChar		*local = xmlSplitQName2(s, &prefix);
+
+      prefixField = (n->type == XML_ELEMENT_DECL)
+	? &((xmlElementPtr)n)->prefix : &((xmlAttributePtr)n)->prefix;
+      freeString(*prefixField, n->doc);
+      *prefixField = prefix;
+      n->name = (local == NULL) ? xmlStrdup(s) : local;
+    }
+  else
+    {
+      n->name = xmlStrdup(s);
+    }
+  if (dtd != NULL)
+    {
+      hashDeclaration(dtd, n);
+    }
+}
+
+NSString *
+GSXMLDeclarationString(xmlNodePtr declaration)
+{
+  xmlBufferPtr	buffer;
+  NSString	*result = nil;
+
+  if (declaration->type == XML_NOTATION_NODE)
+    {
+      xmlEntityPtr	e = (xmlEntityPtr)declaration;
+      xmlBufferPtr	b = xmlBufferCreate();
+      xmlTextWriterPtr	w = (b == NULL) ? NULL : xmlNewTextWriterMemory(b, 0);
+      NSString		*s = nil;
+
+      if (w != NULL)
+	{
+	  xmlTextWriterWriteDTDNotation(w, e->name, e->ExternalID,
+	    (e->ExternalID == NULL && e->SystemID == NULL)
+	    ? (const xmlChar *)"" : e->SystemID);
+	  xmlFreeTextWriter(w);
+	  s = StringFromXMLString(xmlBufferContent(b), xmlBufferLength(b));
+	}
+      if (b != NULL)
+	{
+	  xmlBufferFree(b);
+	}
+      return s;
+    }
+  buffer = xmlBufferCreate();
+  if (buffer == NULL)
+    {
+      return nil;
+    }
+  if (xmlNodeDump(buffer, declaration->doc, declaration, 0, 0) >= 0)
+    {
+      result = StringFromXMLString(xmlBufferContent(buffer),
+	xmlBufferLength(buffer));
+      result = [result stringByTrimmingCharactersInSet:
+	[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+  xmlBufferFree(buffer);
+  return result;
+}
+
 /* FIXME ... the libxml2 data structure representing a namespace has a
  * completely different layout from that of almost all other nodes, so
  * the generic xmlNode code won't work and we need to check the type
@@ -844,7 +2244,6 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
 	      case XML_CDATA_SECTION_NODE:
 		cls = [NSXMLNode class];
 		kind = NSXMLTextKind;
-                // FIXME: Should set option
 		break;
 	      case XML_COMMENT_NODE: 
 		cls = [NSXMLNode class];
@@ -889,13 +2288,17 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
 
           result = [[cls alloc] _initWithNode: node kind: kind];
 	  AUTORELEASE(result);
+	  if (type == XML_CDATA_SECTION_NODE)
+	    {
+	      GSIVar(result, options) |= NSXMLNodeIsCDATA;
+	    }
           if (node->type == XML_NAMESPACE_DECL)
             {
               [doc _addSubNode: result];
             }
           else
             {
-              if (node->parent)
+              if (node->parent && NO == isHolderDTD(node->parent))
                 {
                   NSXMLNode *parent = [self _objectForNode: node->parent];
                   [parent _addSubNode: result];
@@ -953,12 +2356,20 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
     }
 
   children = theNode->children;
+  while (children != NULL && children->type == XML_DTD_NODE)
+    {
+      children = children->next;
+    }
   if (!children)
     return NULL; // the Cocoa docs say it returns nil if there are no children
 
   while (children != NULL && count++ < index)
     {
       children = children->next;
+      while (children != NULL && children->type == XML_DTD_NODE)
+        {
+          children = children->next;
+        }
     }
 
   if (count < index)
@@ -1011,7 +2422,7 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
                 {
                   xmlNsPtr ns1;
 
-                  ns1 = xmlSearchNs(parentNode->doc, parentNode, ns->prefix);
+                  ns1 = GSXMLScopeNs(parentNode, ns->prefix);
                   if (ns1 != NULL)
                     {
                       cleanup_namespaces(childNode, ns1);
@@ -1023,7 +2434,7 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
                   xmlNsPtr ns1;
 
                   /* Bound to the same namespace declared where it goes. */
-                  ns1 = xmlSearchNs(parentNode->doc, parentNode, ns->prefix);
+                  ns1 = GSXMLScopeNs(parentNode, ns->prefix);
                   if (ns1 != NULL && xmlStrEqual(ns1->href, ns->href))
                     {
                       cleanup_namespaces(childNode, ns1);
@@ -1121,15 +2532,27 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
             }
 #elif LIBXML_VERSION >= 20620
           {
-            NSUInteger  count = declare_placeholders(parentNode);
+            NSUInteger		count = declare_placeholders(parentNode);
+            NSMutableArray	*hidden = [NSMutableArray array];
+            NSUInteger		i;
 
+            hide_placeholder_nodes(childNode, hidden, tmp,
+              parentNode->doc, NO);
             xmlDOMWrapAdoptNode(NULL, childNode->doc, childNode,
                                 parentNode->doc, parentNode, 0);
             unbind_placeholders(parentNode, count, childNode);
+            for (i = 0; i < [hidden count]; i += 2)
+              {
+                xmlNodePtr	n = [[hidden objectAtIndex: i] pointerValue];
+
+                n->ns = [[hidden objectAtIndex: i + 1] pointerValue];
+                keep_placeholder(tmp, n->ns, parentNode->doc);
+              }
           }
 #else
           xmlSetTreeDoc(childNode, parentNode->doc);
 #endif
+          GSXMLKeepPlaceholders(childNode, tmp, parentNode->doc, NO);
 	  if (tmp == GSIVar(child, detached))
 	    {
 	      GSIVar(child, detached) = 0;
@@ -1236,7 +2659,217 @@ isEqualTree(xmlNodePtr nodeA, xmlNodePtr nodeB)
 	}
     }
 
+  if (childNode->type == XML_ELEMENT_NODE
+    && parentNode->type == XML_ELEMENT_NODE
+    && NO == GSIVar(child, hasURI)
+    && (childNode->ns == NULL || childNode->ns->href == NULL))
+    {
+      const xmlChar	*prefix = (childNode->ns == NULL)
+	? NULL : childNode->ns->prefix;
+      const xmlChar	*uri = NULL;
+      xmlNsPtr		cur;
+
+      for (cur = childNode->nsDef; cur != NULL; cur = cur->next)
+	{
+	  if (cur->href != NULL && samePrefix(cur->prefix, prefix))
+	    {
+	      break;
+	    }
+	}
+      if (cur == NULL)
+	{
+	  if (parentNode->ns != NULL && parentNode->ns->href != NULL
+	    && samePrefix(parentNode->ns->prefix, prefix))
+	    {
+	      uri = parentNode->ns->href;
+	    }
+	  if (uri == NULL)
+	    {
+	      cur = GSXMLDeclaredNs(parentNode, prefix);
+	      if (cur != NULL && *cur->href != 0)
+		{
+		  uri = cur->href;
+		}
+	    }
+	  if (uri != NULL)
+	    {
+	      ensure_oldNs(parentNode);
+	      childNode->ns = GSXMLPlaceholderNs(parentNode->doc, prefix, uri);
+	      GSIVar(child, hasURI) = YES;
+	    }
+	}
+    }
+
   [self _addSubNode: child];
+}
+
+- (NSString*) _XMLStringWithLibxmlOptions: (NSUInteger)theOptions
+{
+  NSString     *string = nil;
+  xmlBufferPtr buffer;
+  int error = 0;
+  int xmlOptions = 0;
+
+  buffer = xmlBufferCreate();
+  if (buffer == NULL)
+    {
+      // FIXME: xmlGetLastError()
+      return nil;
+    }
+
+  // XML_SAVE_XHTML XML_SAVE_AS_HTML XML_SAVE_NO_DECL XML_SAVE_NO_XHTML
+#if LIBXML_VERSION >= 20702
+  xmlOptions |= XML_SAVE_AS_XML;
+#endif
+#if LIBXML_VERSION >= 20708
+  if (theOptions & NSXMLNodePreserveWhitespace)
+    {
+      xmlOptions |= XML_SAVE_WSNONSIG;
+    }
+#endif
+#if LIBXML_VERSION >= 20622
+  //NSXMLNodeExpandEmptyElement is the default
+  if ((theOptions & NSXMLNodeCompactEmptyElement) == 0)
+    {
+      xmlOptions |= XML_SAVE_NO_EMPTY;
+    }
+#endif
+#if LIBXML_VERSION >= 20617
+  if (theOptions & NSXMLNodePrettyPrint)
+    {
+      xmlOptions |= XML_SAVE_FORMAT;
+    }
+#endif
+  
+#if LIBXML_VERSION >= 20623
+  {
+    xmlSaveCtxtPtr ctxt;
+
+    ctxt = xmlSaveToBuffer(buffer, "utf-8", xmlOptions);
+    xmlSaveTree(ctxt, internal->node.node);
+    error = xmlSaveClose(ctxt);
+  }
+#else
+  {
+    xmlDocPtr doc = NULL;
+
+    if (internal->node.node->type != XML_NAMESPACE_DECL)
+      {
+        doc = internal->node.node->doc;
+      }
+    error = xmlNodeDump(buffer, doc, internal->node.node, 1, 1);
+  }
+#endif
+  if (-1 == error)
+    {
+      xmlBufferFree(buffer);
+      return nil;
+    }
+
+#if LIBXML_VERSION >= 21300
+  string
+    = StringFromXMLString(xmlBufferContent(buffer), xmlBufferLength(buffer));
+#else
+  string = StringFromXMLString(buffer->content, buffer->use);
+#endif
+  xmlBufferFree(buffer);
+
+  if ([self kind] == NSXMLTextKind)
+    {
+      return string;
+    }
+  else
+    {
+      return [string stringByTrimmingCharactersInSet: 
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+}
+
+- (void) _setNamespaceParent: (NSXMLNode*)element
+{
+  internal->nsParent = element;
+}
+
+- (BOOL) _moveToDTD: (xmlDtdPtr)dtd before: (xmlNodePtr)before
+{
+  xmlNodePtr	old = internal->node.node;
+  xmlDocPtr	holder = NULL;
+  xmlNodePtr	n;
+
+  if (dtd == NULL)
+    {
+      holder = GSXMLNewHolder(NULL, NULL, NULL);
+      dtd = holder->intSubset;
+    }
+  n = GSXMLAddDeclaration(old, dtd, before);
+  if (n == NULL)
+    {
+      if (holder != NULL)
+	{
+	  GSXMLFreeDocument(holder);
+	}
+      return NO;
+    }
+  old->_private = NULL;
+  if (internal->detached != NULL && old->doc == internal->detached)
+    {
+      if (old->parent == NULL)
+	{
+	  xmlFreeNode(old);
+	}
+      GSXMLFreeDocument(internal->detached);
+    }
+  else
+    {
+      GSXMLRemoveDeclaration(old);
+    }
+  internal->detached = holder;
+  [self _setNode: n];
+  return YES;
+}
+
+- (void) _moveDTDToDocument: (xmlDocPtr)doc
+{
+  xmlDtdPtr		old = internal->node.dtd;
+  xmlDocPtr		holder = NULL;
+  xmlDtdPtr		dtd;
+  xmlNodePtr		cur;
+  NSMutableArray	*held;
+
+  if (doc == NULL)
+    {
+      holder = GSXMLNewHolder(old->name, old->ExternalID, old->SystemID);
+      dtd = holder->intSubset;
+    }
+  else
+    {
+      dtd = xmlCreateIntSubset(doc, old->name, old->ExternalID,
+	old->SystemID);
+    }
+  for (cur = old->children; cur != NULL; cur = cur->next)
+    {
+      NSXMLNode	*o = (NSXMLNode*)cur->_private;
+      xmlNodePtr n = GSXMLAddDeclaration(cur, dtd, NULL);
+
+      cur->_private = NULL;
+      if (o != nil && n != NULL)
+	{
+	  [o _setNode: n];
+	}
+    }
+  old->_private = NULL;
+  if (internal->detached != NULL && old->doc == internal->detached)
+    {
+      GSXMLFreeDocument(internal->detached);
+    }
+  else
+    {
+      GSXMLFreeDTD(old);
+    }
+  internal->detached = holder;
+  held = RETAIN(internal->subNodes);
+  [self _setNode: dtd];
+  internal->subNodes = held;
 }
 
 - (void) _invalidate
@@ -1283,55 +2916,77 @@ clearPrivatePointers(xmlNodePtr aNode)
   // FIXME: Handle more node types
 }
 
+static void
+quietXPathError(void *userData, xmlErrorPtr error)
+{
+}
+
 static NSArray *
-execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
+execute_xpath(NSXMLNode *context, NSString *xpath_exp, NSDictionary *constants,
               BOOL nodesOnly, NSError **error)
 {
-  xmlDocPtr doc = node->doc;
-  NSMutableArray *result = nil;
-  const xmlChar* xpathExpr = XMLSTRING(xpath_exp); 
-  xmlXPathContextPtr xpathCtx =  NULL; 
-  xmlXPathObjectPtr xpathObj = NULL; 
-  xmlNodePtr rootNode = NULL;
+  xmlNodePtr		node = [context _node];
+  xmlNodePtr		top = node;
+  xmlNodePtr		cur;
+  xmlDocPtr		doc;
+  NSMutableArray	*result = nil;
+  xmlXPathContextPtr	xpathCtx;
+  xmlXPathObjectPtr	xpathObj;
+  xmlNsPtr		ns;
 
   if (error != NULL)
     {
-      *error = NULL;
+      *error = nil;
     }
-
-  if (doc == NULL)
+  if (xpath_exp == nil)
     {
-      // FIXME: Create temporary document
       return nil;
     }
+  while (top->parent != NULL)
+    {
+      top = top->parent;
+    }
+  if (top->doc == NULL)
+    {
+      NSXMLNode	*topObject = [NSXMLNode _objectForNode: top];
 
-  assert(xpathExpr);
-  
-  /* Create xpath evaluation context */
+      if (ensure_oldNs(top))
+	{
+	  GSIVar(topObject, detached) = top->doc;
+	}
+    }
+  doc = (top->type == XML_DOCUMENT_NODE) ? (xmlDocPtr)top : top->doc;
+
   xpathCtx = xmlXPathNewContext(doc);
   if (!xpathCtx) 
     {
-      NSLog(@"Error: unable to create new XPath context.");
       return nil;
     }
-    
-  // provide a context for relative paths
+  xpathCtx->error = (xmlStructuredErrorFunc)quietXPathError;
   xpathCtx->node = node;
 
-  /* Register namespaces from root node (if any) */
-  rootNode = xmlDocGetRootElement(doc);
-  if (rootNode != NULL)
+  for (cur = (node->type == XML_ATTRIBUTE_NODE) ? node->parent : node;
+    cur != NULL && cur->type == XML_ELEMENT_NODE; cur = cur->parent)
     {
-      xmlNsPtr ns = rootNode->nsDef;
-
-      while (ns != NULL)
-        {
-          xmlXPathRegisterNs(xpathCtx, ns->prefix, ns->href);
-          ns = ns->next;
-        }
+      for (ns = cur->nsDef; ns != NULL; ns = ns->next)
+	{
+	  if (ns->prefix != NULL && ns->href != NULL
+	    && xmlXPathNsLookup(xpathCtx, ns->prefix) == NULL)
+	    {
+	      xmlXPathRegisterNs(xpathCtx, ns->prefix, ns->href);
+	    }
+	}
+    }
+  cur = xmlDocGetRootElement(doc);
+  for (ns = (cur == NULL) ? NULL : cur->nsDef; ns != NULL; ns = ns->next)
+    {
+      if (ns->prefix != NULL && ns->href != NULL
+	&& xmlXPathNsLookup(xpathCtx, ns->prefix) == NULL)
+	{
+	  xmlXPathRegisterNs(xpathCtx, ns->prefix, ns->href);
+	}
     }
 
-  // Add constants
   if (constants != nil)
     {
       NSEnumerator *keyEnum = [constants keyEnumerator];
@@ -1339,80 +2994,89 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
       while ((key = [keyEnum nextObject]) != nil)
         {
-          id obj = [constants objectForKey: key];
-          const xmlChar *name = XMLSTRING(key);
-          
-          // FIXME: Add more conversions
-          if ([obj isKindOfClass: [NSString class]])
+          id			obj = [constants objectForKey: key];
+	  xmlXPathObjectPtr	value = NULL;
+
+	  if ([obj isKindOfClass: [NSNumber class]])
+	    {
+	      value = xmlXPathNewFloat([obj doubleValue]);
+	    }
+	  else if ([obj isKindOfClass: [NSString class]])
             {
-              xmlXPathObjectPtr value = xmlXPathNewString(XMLSTRING(obj));
-              
-              xmlXPathRegisterVariable(xpathCtx, name, value);
+              value = xmlXPathNewString(XMLSTRING(obj));
             }
+	  if (value != NULL)
+	    {
+	      xmlXPathRegisterVariable(xpathCtx, XMLSTRING(key), value);
+	    }
         }
     }
 
-  /* Evaluate xpath expression */
-  xpathObj = xmlXPathEvalExpression(xpathExpr, xpathCtx);
+  xpathObj = xmlXPathEvalExpression(XMLSTRING(xpath_exp), xpathCtx);
   if (xpathObj == NULL) 
     {
-      NSLog(@"Error: unable to evaluate xpath expression \"%s\"", xpathExpr);
-      if (error != 0)
+      if (error != NULL)
         {
-          xmlError xmlError = xpathCtx->lastError;
-          NSString *message = [NSString stringWithFormat:@"Error: unable to evaluate xpath expression \"%s\" (%d)", xpathExpr, xmlError.code]; 
+          NSString	*message;
+
+          message = [NSString stringWithFormat:
+	    @"unable to evaluate xpath expression \"%@\" (%d)",
+	    xpath_exp, xpathCtx->lastError.code]; 
           *error = [NSError errorWithDomain: @"LibXMLErrorDomain"
-                                       code: xmlError.code
-                                   userInfo: [NSDictionary dictionaryWithObject:message forKey:NSLocalizedDescriptionKey]];
+	    code: xpathCtx->lastError.code
+	    userInfo: [NSDictionary dictionaryWithObject: message
+	      forKey: NSLocalizedDescriptionKey]];
         }
       xmlXPathFreeContext(xpathCtx);
       return nil;
     }
   
-  /* results */
-  if (xpathObj->type == XPATH_NODESET)
+  switch (xpathObj->type)
     {
-      xmlNodeSetPtr nodeset = NULL;
+      case XPATH_NODESET:
+	{
+	  xmlNodeSetPtr	nodeset = xpathObj->nodesetval;
+	  int		i;
 
-      nodeset = xpathObj->nodesetval;
-      if (!xmlXPathNodeSetIsEmpty(nodeset))
-        {
-          int i = 0; 
+	  result = [NSMutableArray array];
+	  for (i = 0; nodeset != NULL && i < nodeset->nodeNr; i++)
+	    {
+	      id obj = [NSXMLNode _objectForNode: nodeset->nodeTab[i]];
 
-          /* Collect results */
-          result = [NSMutableArray arrayWithCapacity: nodeset->nodeNr];
-          for (i = 0; i < nodeset->nodeNr; i++)
-            {
-              id obj = nil;
-              xmlNodePtr cur = NULL;
-
-              cur = nodeset->nodeTab[i];
-              obj = [NSXMLNode _objectForNode: cur];
-              if (obj)
-                {
-                  [result addObject: obj];
-                }
-            } 
-        }
+	      if (obj != nil)
+		{
+		  [result addObject: obj];
+		}
+	    }
+	}
+	break;
+      case XPATH_BOOLEAN:
+	if (!nodesOnly)
+	  {
+	    result = [NSMutableArray arrayWithObject:
+	      [NSNumber numberWithBool: xpathObj->boolval ? YES : NO]];
+	  }
+	break;
+      case XPATH_NUMBER:
+	if (!nodesOnly)
+	  {
+	    result = [NSMutableArray arrayWithObject:
+	      [NSNumber numberWithDouble: xpathObj->floatval]];
+	  }
+	break;
+      case XPATH_STRING:
+	if (!nodesOnly)
+	  {
+	    result = [NSMutableArray arrayWithObject:
+	      StringFromXMLStringPtr(xpathObj->stringval)];
+	  }
+	break;
+      default:
+	break;
     }
-  else if (!nodesOnly)
-    {
-      switch (xpathObj->type)
-        {
-        case XPATH_STRING:
-          result = [NSMutableArray arrayWithObject:
-                                     StringFromXMLStringPtr(xpathObj->stringval)];
-          break;
-          // FIXME: Handle other types
-        default:
-          break;
-        }
-    }
 
-  /* Cleanup */
   xmlXPathFreeObject(xpathObj);
   xmlXPathFreeContext(xpathCtx); 
-
   return result;
 }
 
@@ -1572,27 +3236,27 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
   if ([name isEqualToString: @"xml"])
     {
       return [self namespaceWithName: @"xml"
-        stringValue: @"http: //www.w3.org/XML/1998/namespace"];
+        stringValue: @"http://www.w3.org/XML/1998/namespace"];
     }
   if ([name isEqualToString: @"xs"])
     {
       return [self namespaceWithName: @"xs"
-        stringValue: @"http: //www.w3.org/2001/XMLSchema"];
+        stringValue: @"http://www.w3.org/2001/XMLSchema"];
     }
   if ([name isEqualToString: @"xsi"])
     {
       return [self namespaceWithName: @"xsi"
-        stringValue: @"http: //www.w3.org/2001/XMLSchema-instance"];
+        stringValue: @"http://www.w3.org/2001/XMLSchema-instance"];
     }
   if ([name isEqualToString: @"fn"])
     {
       return [self namespaceWithName: @"fn"
-        stringValue: @"http: //www.w3.org/2003/11/xpath-functions"];
+        stringValue: @"http://www.w3.org/2003/11/xpath-functions"];
     }
   if ([name isEqualToString: @"local"])
     {
       return [self namespaceWithName: @"local"
-        stringValue: @"http: //www.w3.org/2003/11/xpath-local-functions"];
+        stringValue: @"http://www.w3.org/2003/11/xpath-local-functions"];
     }
   
   return nil;
@@ -1643,8 +3307,44 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
 - (NSString*) canonicalXMLStringPreservingComments: (BOOL)comments
 {
-  // FIXME ... generate from libxml
-  return [self XMLStringWithOptions: NSXMLNodePreserveWhitespace];
+  NSXMLNodeKind	kind = [self kind];
+  xmlDocPtr	out;
+  xmlChar	*bytes = NULL;
+  int		length;
+  NSString	*result = nil;
+
+  if (kind != NSXMLDocumentKind && kind != NSXMLElementKind)
+    {
+      return nil;
+    }
+  out = GSXMLNewOutputDocument();
+  if (kind == NSXMLDocumentKind)
+    {
+      NSEnumerator	*e = [[self children] objectEnumerator];
+      NSXMLNode		*child;
+
+      while ((child = [e nextObject]) != nil)
+	{
+	  GSXMLOutputNode(child, out, (xmlNodePtr)out, NSXMLNodeOptionsNone);
+	}
+    }
+  else
+    {
+      GSXMLOutputNode(self, out, (xmlNodePtr)out, NSXMLNodeOptionsNone);
+    }
+  length = xmlC14NDocDumpMemory(out, NULL, 0, NULL, comments ? 1 : 0, &bytes);
+  if (length >= 0 && bytes != NULL)
+    {
+      result = AUTORELEASE([[NSString alloc] initWithBytes: bytes
+						    length: length
+						  encoding: NSUTF8StringEncoding]);
+    }
+  if (bytes != NULL)
+    {
+      xmlFree(bytes);
+    }
+  xmlFreeDoc(out);
+  return result;
 }
 
 - (NSXMLNode*) childAtIndex: (NSUInteger)index
@@ -1672,7 +3372,10 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
   for (children = theNode->children; children; children = children->next)
     {
-      count++;
+      if (children->type != XML_DTD_NODE)
+        {
+          count++;
+        }
     }
 
   return count;
@@ -1699,11 +3402,23 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 	  return nil;
 	}
 
-      childrenArray = [NSMutableArray array];
       for (children = theNode->children; children; children = children->next)
 	{
-	  NSXMLNode *n = [NSXMLNode _objectForNode: children];
-	  [childrenArray addObject: n];
+	  NSXMLNode *n;
+
+	  if (children->type == XML_DTD_NODE)
+	    {
+	      continue;
+	    }
+	  n = [NSXMLNode _objectForNode: children];
+	  if (n != nil)
+	    {
+	      if (childrenArray == nil)
+		{
+		  childrenArray = [NSMutableArray array];
+		}
+	      [childrenArray addObject: n];
+	    }
 	}
     }
   return childrenArray;
@@ -1712,7 +3427,85 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 - (id) copyWithZone: (NSZone*)zone
 {
   NSXMLNode *c = [[self class] allocWithZone: zone];
-  xmlNodePtr newNode = xmlCopyNode([self _node], 1); // make a deep copy
+  xmlNodePtr original = internal->node.node;
+  xmlNodePtr newNode;
+
+  if (original->type == XML_DTD_NODE || isDeclaration(original))
+    {
+      xmlDtdPtr	d = (xmlDtdPtr)original;
+      xmlDocPtr	holder;
+
+      if (original->type == XML_DTD_NODE)
+	{
+	  holder = GSXMLNewHolder(d->name, d->ExternalID, d->SystemID);
+	  GSXMLCopyDeclarations(d, holder->intSubset);
+	  newNode = (xmlNodePtr)holder->intSubset;
+	}
+      else
+	{
+	  holder = GSXMLNewHolder(NULL, NULL, NULL);
+	  newNode = GSXMLAddDeclaration(original, holder->intSubset, NULL);
+	}
+      c = [c _initWithNode: newNode kind: internal->kind];
+      GSIVar(c, detached) = holder;
+      GSIVar(c, options) = internal->options;
+      return c;
+    }
+  if (original->type == XML_ELEMENT_NODE
+    || original->type == XML_ATTRIBUTE_NODE)
+    {
+      NSMutableArray	*hidden = [NSMutableArray array];
+      NSUInteger	i;
+
+      hide_placeholder_nodes(original, hidden, original->doc, NULL, NO);
+      newNode = xmlCopyNode(original, 1);
+      for (i = 0; i < [hidden count]; i += 2)
+        {
+          xmlNodePtr	n = [[hidden objectAtIndex: i] pointerValue];
+
+          n->ns = [[hidden objectAtIndex: i + 1] pointerValue];
+        }
+    }
+  else if (original->type == XML_DOCUMENT_NODE)
+    {
+      NSMutableArray	*hidden = [NSMutableArray array];
+      NSUInteger	i;
+
+      hide_placeholder_nodes(original->children, hidden, (xmlDocPtr)original,
+        NULL, YES);
+      newNode = xmlCopyNode(original, 1);
+      for (i = 0; i < [hidden count]; i += 2)
+        {
+          xmlNodePtr	n = [[hidden objectAtIndex: i] pointerValue];
+
+          n->ns = [[hidden objectAtIndex: i + 1] pointerValue];
+        }
+    }
+  else
+    {
+      newNode = xmlCopyNode(original, 1);
+    }
+  if (newNode->type == XML_DOCUMENT_NODE
+    && ((xmlDocPtr)original)->version == NULL
+    && ((xmlDocPtr)newNode)->version != NULL)
+    {
+      xmlFree((xmlChar *)((xmlDocPtr)newNode)->version);
+      ((xmlDocPtr)newNode)->version = NULL;
+    }
+  if (newNode->type == XML_DOCUMENT_NODE
+    && ((xmlDocPtr)original)->intSubset != NULL)
+    {
+      xmlDtdPtr	from = ((xmlDocPtr)original)->intSubset;
+      xmlDtdPtr	to;
+
+      if (((xmlDocPtr)newNode)->intSubset != NULL)
+	{
+	  GSXMLFreeDTD(((xmlDocPtr)newNode)->intSubset);
+	}
+      to = xmlCreateIntSubset((xmlDocPtr)newNode, from->name,
+	from->ExternalID, from->SystemID);
+      GSXMLCopyDeclarations(from, to);
+    }
   clearPrivatePointers(newNode);
 
   c = [c _initWithNode: newNode kind: internal->kind];
@@ -1720,7 +3513,6 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     || newNode->type == XML_TEXT_NODE || newNode->type == XML_CDATA_SECTION_NODE
     || newNode->type == XML_COMMENT_NODE || newNode->type == XML_PI_NODE)
     {
-      xmlNodePtr	original = [self _node];
       xmlNsPtr		*link;
 
       /* Out of the tree, the copy has a document of its own, as a detached
@@ -1767,21 +3559,28 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     }
 
   GSIVar(c, options) = internal->options;
+  if (newNode->type == XML_ELEMENT_NODE
+    || newNode->type == XML_ATTRIBUTE_NODE)
+    {
+      copy_placeholders(original, newNode, original->doc, NO);
+    }
+  else if (newNode->type == XML_DOCUMENT_NODE)
+    {
+      copy_placeholders(original->children, newNode->children,
+        (xmlDocPtr)original, YES);
+    }
   if (nil != internal->objectValue)
     {
-      /*
-        Only copy the objectValue when externally set.
-        The problem here are nodes created by parsing XML.
-        There the stringValue may be set, but the objectValue isn't.
-        This should rather be solved by creating a suitable objectValue,
-        when the node gets instantiated.
-      */
-      [c setObjectValue: internal->objectValue];
+      if (internal->kind == NSXMLElementKind
+        || internal->kind == NSXMLDocumentKind)
+        {
+          ASSIGN(GSIVar(c, objectValue), internal->objectValue);
+        }
+      else
+        {
+          [c setObjectValue: internal->objectValue];
+        }
     }
-  [c setURI: [self URI]];
-//  [c setName: [self name]];
-//  [c setStringValue: [self stringValue]];
-
   return c;
 }
 
@@ -1817,27 +3616,29 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
           if (theNode->type == XML_NAMESPACE_DECL)
             {
               ((xmlNsPtr)theNode)->_private = NULL;
-              /* FIXME: Not sure when to free the node here,
-               * the same namespace node might be referenced
-               * from other places.
-	       */
-              xmlFreeNode(theNode);
+              if (nil == internal->nsParent)
+                {
+                  xmlFreeNs((xmlNsPtr)theNode);
+                }
             }
           else
             {
               theNode->_private = NULL;
-              if (theNode->parent == NULL)
+              if (internal->detached != NULL
+                && theNode->doc == internal->detached
+                && (theNode->type == XML_DTD_NODE || isDeclaration(theNode)))
                 {
-                  // the top level node frees the entire tree
+                  GSXMLFreeDocument(internal->detached);
+                }
+              else if (theNode->parent == NULL)
+                {
                   if (theNode->type == XML_DOCUMENT_NODE)
                     {
-                      xmlFreeDoc((xmlDocPtr)theNode);
+                      GSXMLFreeDocument((xmlDocPtr)theNode);
                     }
-                  else if (theNode->type == XML_ENTITY_DECL
-		    && ((xmlEntityPtr)theNode)->etype
-		      == XML_INTERNAL_PREDEFINED_ENTITY)
+                  else if (isDeclaration(theNode))
                     {
-                      // Don't free internal entity nodes
+                      GSXMLRemoveDeclaration(theNode);
                     }
                   else
                     {
@@ -1864,7 +3665,7 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 {
   xmlNodePtr theNode = internal->node.node;
 
-  if (theNode)
+  if (theNode && NSXMLDocumentKind != internal->kind)
     {
       NSXMLNode *parent = [self parent];
 
@@ -1875,10 +3676,39 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
            * a detached document for them. xmlUnlinkNode handles namespace nodes
            * specially.
            */
-          xmlUnlinkNode(theNode);
-          if (parent)
+          if (parent != nil)
             {
+              [(NSXMLElement*)parent removeNamespaceForPrefix: [self name]];
+            }
+          return;
+        }
+      else if (theNode->type == XML_DTD_NODE)
+        {
+          NSXMLNode	*owner = nil;
+
+          if (internal->detached != NULL
+            && theNode->doc == internal->detached)
+            {
+              return;
+            }
+          if (theNode->doc != NULL)
+            {
+              owner = (NSXMLNode*)theNode->doc->_private;
+            }
+          RETAIN(self);
+          [self _moveDTDToDocument: NULL];
+          [owner _removeSubNode: self];
+          AUTORELEASE(self);
+          return;
+        }
+      else if (isDeclaration(theNode))
+        {
+          if (parent != nil)
+            {
+              RETAIN(self);
+              [self _moveToDTD: NULL before: NULL];
               [parent _removeSubNode: self];
+              AUTORELEASE(self);
             }
           return;
         }
@@ -1886,9 +3716,10 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
         {
           if (theNode->doc)
             {
-	      if (theNode->doc == internal->detached)
+	      if (theNode->doc == internal->detached
+		&& theNode->parent == NULL)
 		{
-		  return;	// Already detached.
+		  return;
 		}
               /* Create a private document and move the node over.
                * This is needed so that the strings of the nodes subtree
@@ -1931,12 +3762,19 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
   if (theNode->type == XML_NAMESPACE_DECL)
     {
-      return 0;
+      NSUInteger	i;
+
+      i = [[(NSXMLElement*)internal->nsParent namespaces]
+	indexOfObjectIdenticalTo: self];
+      return (i == NSNotFound) ? 0 : i;
     }
 
   while ((theNode = theNode->prev))
     {
-      count++; // count our earlier sibling nodes
+      if (theNode->type != XML_DTD_NODE)
+        {
+          count++; // count our earlier sibling nodes
+        }
     }
 
   return count;
@@ -1956,6 +3794,7 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 {
   Class theSubclass = [NSXMLNode class];
   void *theNode = NULL;
+  xmlDocPtr holder = NULL;
 
   /*
    * We find the correct subclass for specific node kinds: 
@@ -2023,6 +3862,8 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     {
       case NSXMLDocumentKind: 
 	theNode = xmlNewDoc((xmlChar *)"1.0");
+	xmlFree((xmlChar *)((xmlDocPtr)theNode)->version);
+	((xmlDocPtr)theNode)->version = NULL;
 	break;
 	  
       case NSXMLInvalidKind: 
@@ -2031,42 +3872,23 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 	break;
 	
       case NSXMLDTDKind: 
-	theNode = xmlNewDtd(NULL, (xmlChar *)"", (xmlChar *)"",(xmlChar *)"");
+	holder = GSXMLNewHolder(NULL, NULL, NULL);
+	theNode = (xmlNodePtr)holder->intSubset;
 	break;
 	
       case NSXMLElementDeclarationKind: 
-        {
-          xmlElementPtr ret;
-          ret = (xmlElementPtr) xmlMalloc(sizeof(xmlElement));
-          memset(ret, 0, sizeof(xmlElement));
-          ret->type = XML_ELEMENT_DECL;
-          ret->name = xmlStrdup((xmlChar *)"");
-          theNode = ret;
-          break;
-        }
-
       case NSXMLEntityDeclarationKind: 
-#if LIBXML_VERSION >= 20700
-        theNode = xmlNewEntity(NULL, (xmlChar *)"", 0, (xmlChar *)"", 
-                               (xmlChar *)"", (xmlChar *)"");
-#else
-        {
-          xmlEntityPtr ret;
-          ret = (xmlEntityPtr) xmlMalloc(sizeof(xmlEntity));
-          memset(ret, 0, sizeof(xmlEntity));
-          ret->type = XML_ENTITY_DECL;
-          ret->name = xmlStrdup((xmlChar *)"");
-          ret->ExternalID = xmlStrdup((xmlChar *)"");
-          ret->SystemID = xmlStrdup((xmlChar *)"");
-          ret->content = xmlStrdup((xmlChar *)"");
-          theNode = ret;
-        }
-#endif
-        break;
-
       case NSXMLNotationDeclarationKind:
-        // FIXME
-	theNode = xmlNewNode(NULL, (xmlChar *)"");
+	holder = GSXMLNewHolder(NULL, NULL, NULL);
+	theNode = newDeclaration((theKind == NSXMLElementDeclarationKind)
+	  ? XML_ELEMENT_DECL : ((theKind == NSXMLEntityDeclarationKind)
+	  ? XML_ENTITY_DECL : XML_NOTATION_NODE), NULL);
+	if (theKind == NSXMLEntityDeclarationKind)
+	  {
+	    ((xmlEntityPtr)theNode)->etype = XML_INTERNAL_GENERAL_ENTITY;
+	  }
+	linkDeclaration(theNode, holder->intSubset, NULL);
+	hashDeclaration(holder->intSubset, theNode);
 	break;
 
       case NSXMLProcessingInstructionKind: 
@@ -2078,7 +3900,14 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 	break;
 
       case NSXMLTextKind: 
-	theNode = xmlNewText((xmlChar *)"");
+	if (theOptions & NSXMLNodeIsCDATA)
+	  {
+	    theNode = xmlNewCDataBlock(NULL, (xmlChar *)"", 0);
+	  }
+	else
+	  {
+	    theNode = xmlNewText((xmlChar *)"");
+	  }
 	break;
 
       case NSXMLNamespaceKind: 
@@ -2098,6 +3927,7 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
       return nil;
     }
 
+  internal->detached = holder;
   internal->options = theOptions;
   return self;
 }
@@ -2139,9 +3969,15 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 {
   xmlNodePtr theNode = internal->node.node;
 
-  if (NSXMLInvalidKind == internal->kind)
+  switch (internal->kind)
     {
-      return nil;
+      case NSXMLInvalidKind:
+      case NSXMLTextKind:
+      case NSXMLCommentKind:
+      case NSXMLDocumentKind:
+	return nil;
+      default:
+	break;
     }
 
   if (theNode->type == XML_NAMESPACE_DECL)
@@ -2264,10 +4100,18 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     }
   if (XML_NAMESPACE_DECL == theNode->type)
     {
+      return internal->nsParent;
+    }
+  if (XML_DTD_NODE == theNode->type)
+    {
       return nil;
     }
 
   parent = theNode->parent;
+  if (isHolderDTD(parent))
+    {
+      return nil;
+    }
   return [NSXMLNode _objectForNode: parent];
 }
 
@@ -2279,9 +4123,21 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     {
       return nil;
     }
-  if (XML_NAMESPACE_DECL == theNode->type)
+  switch (internal->kind)
     {
-      return @"";
+      case NSXMLElementKind:
+      case NSXMLAttributeKind:
+      case NSXMLInvalidKind:
+	break;
+      case NSXMLNamespaceKind:
+      case NSXMLProcessingInstructionKind:
+	return @"";
+      case NSXMLElementDeclarationKind:
+	return StringFromXMLStringPtr(((xmlElementPtr)theNode)->prefix);
+      case NSXMLAttributeDeclarationKind:
+	return StringFromXMLStringPtr(((xmlAttributePtr)theNode)->prefix);
+      default:
+	return nil;
     }
   if (XML_ATTRIBUTE_NODE == theNode->type)
     {
@@ -2331,7 +4187,11 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     }
   if (XML_NAMESPACE_DECL == theNode->type)
     {
-      return nil;
+      return [internal->nsParent rootDocument];
+    }
+  if (NSXMLDocumentKind == internal->kind)
+    {
+      return (NSXMLDocument*)self;
     }
   if ((NULL == theNode->doc) || (NULL == theNode->doc->children))
     {
@@ -2351,8 +4211,23 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 - (NSString*) stringValue
 {
   xmlNodePtr theNode = internal->node.node;
-  xmlChar *content = xmlNodeGetContent(theNode);
+  xmlChar *content;
   NSString *result = nil;
+
+  if (theNode != NULL && isDeclaration(theNode))
+    {
+      return declarationValue(theNode);
+    }
+
+  if (theNode != NULL && (theNode->type == XML_ELEMENT_NODE
+    || theNode->type == XML_DOCUMENT_NODE))
+    {
+      NSMutableString	*s = [NSMutableString string];
+
+      appendContent(theNode, s);
+      return s;
+    }
+  content = xmlNodeGetContent(theNode);
 
   if (NULL != content)
     {
@@ -2369,11 +4244,12 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
 - (void) setObjectValue: (id)value
 {
-  NSString *stringValue;
-
-  // FIXME: Use correct formatter here
-  stringValue = [value description];
-  [self setStringValue: stringValue];
+  if (NSXMLDocumentKind == internal->kind)
+    {
+      ASSIGN(internal->objectValue, value);
+      return;
+    }
+  [self setStringValue: (value == nil) ? nil : stringForObjectValue(value)];
 
   ASSIGN(internal->objectValue, value);
 }
@@ -2382,12 +4258,33 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 {
   xmlNodePtr theNode = internal->node.node;
 
-  if (NSXMLInvalidKind == internal->kind)
+  switch (internal->kind)
     {
-      return;
+      case NSXMLInvalidKind:
+      case NSXMLTextKind:
+      case NSXMLCommentKind:
+      case NSXMLDocumentKind:
+	return;
+      default:
+	break;
     }
   
-  if (theNode->type == XML_NAMESPACE_DECL)
+  if (isDeclaration(theNode))
+    {
+      setDeclarationName(theNode, name);
+    }
+  else if (theNode->type == XML_DTD_NODE)
+    {
+      freeString(theNode->name, theNode->doc);
+      theNode->name = (name == nil) ? NULL : XMLStringCopy(name);
+    }
+  else if (theNode->type != XML_NAMESPACE_DECL
+    && theNode->type != XML_ELEMENT_NODE
+    && theNode->type != XML_ATTRIBUTE_NODE)
+    {
+      xmlNodeSetName(theNode, (name == nil) ? (const xmlChar *)"" : XMLSTRING(name));
+    }
+  else if (theNode->type == XML_NAMESPACE_DECL)
     {
       xmlNsPtr ns = (xmlNsPtr)theNode;
 
@@ -2399,85 +4296,63 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
     }
   else
     {
-      const xmlChar	*xmlName = XMLSTRING(name); 
-      xmlChar 		*prefix = NULL;
-      xmlChar 		*localName;
-      
-      if (NULL == xmlName)
+      const xmlChar	*xmlName = XMLSTRING((name == nil) ? @"" : name);
+      xmlChar		*prefix = NULL;
+      xmlChar		*localName = xmlSplitQName2(xmlName, &prefix);
+      const xmlChar	*href = NULL;
+      xmlNsPtr		ns = NULL;
+
+      if (internal->hasURI && theNode->ns != NULL)
         {
-          xmlNodeSetName(theNode, (const xmlChar *)"");
+          href = theNode->ns->href;
+        }
+      if (prefix != NULL && xmlStrEqual(prefix, (const xmlChar *)"xmlns"))
+        {
+          xmlFree(localName);
+          xmlFree(prefix);
+          xmlNodeSetName(theNode, xmlName);
+          theNode->ns = NULL;
           return;
         }
-      
-      localName = xmlSplitQName2(xmlName, &prefix);
-      if (prefix != NULL
-        && (xmlStrEqual(prefix, (const xmlChar *)"xmlns")
-            || xmlStrEqual(prefix, (const xmlChar *)"xml")))
+      if (prefix != NULL)
         {
-          xmlNodeSetName(theNode, xmlName);
-          xmlFree(localName);
-          xmlFree(prefix);
-        }
-      else if (prefix != NULL)
-        {
-          if ((theNode->type == XML_ATTRIBUTE_NODE)
-	    || (theNode->type == XML_ELEMENT_NODE))
+          ns = GSXMLScopeNs(theNode, prefix);
+          if (ns != NULL && internal->hasURI && !xmlStrEqual(ns->href, href))
             {
-              if ((theNode->ns != NULL && theNode->ns->prefix == NULL))
-                {
-                  theNode->ns->prefix = xmlStrdup(prefix);
-                }
-              else
-                {
-                  xmlNsPtr ns;
-
-                  // Set namespace
-                  ns = xmlSearchNs(theNode->doc, theNode, prefix);
-                  if (ns)
-                    {
-                      xmlSetNs(theNode, ns);
-                    }
-                  else
-                    {
-                      xmlNsPtr oldNs;
-
-		      if (ensure_oldNs(theNode))
-			{
-			  internal->detached = theNode->doc;
-			}
-
-                      // Fake the name space and fix it later
-                      // This function is private, so re reimplemt it.
-                      //ns = xmlDOMWrapStoreNs(node->doc, NULL, prefix);
-                      oldNs = theNode->doc->oldNs;
-                      while (oldNs)
-                        {
-                          if (oldNs->prefix != NULL
-			    && xmlStrEqual(oldNs->prefix, prefix))
-                            {
-                              ns = oldNs;
-                              break;
-                            }
-                          if (oldNs->next == NULL)
-                            {
-                              ns = xmlNewNs(NULL, NULL, prefix);
-                              oldNs->next = ns;
-                              break;
-                            }
-                          oldNs = oldNs->next;
-                        }
-                      xmlSetNs(theNode, ns);
-                    }
-                }
+              ns = NULL;
             }
-          
-          xmlNodeSetName(theNode, localName);
-          xmlFree(localName);
-          xmlFree(prefix);
         }
-      else
+      else if (internal->hasURI && href != NULL)
         {
-          xmlNodeSetName(theNode, xmlName);
+          ns = (theNode->type == XML_ELEMENT_NODE)
+            ? GSXMLScopeNs(theNode, NULL) : NULL;
+          if (ns != NULL && !xmlStrEqual(ns->href, href))
+            {
+              ns = NULL;
+            }
+        }
+      else if (theNode->type == XML_ELEMENT_NODE && !internal->hasURI)
+        {
+          ns = GSXMLScopeNs(theNode, NULL);
+        }
+      if (ns == NULL && (prefix != NULL || (internal->hasURI && href != NULL)))
+        {
+          if (ensure_oldNs(theNode))
+            {
+              internal->detached = theNode->doc;
+            }
+          ns = GSXMLPlaceholderNs(theNode->doc, prefix,
+            internal->hasURI ? href : NULL);
+        }
+      theNode->ns = ns;
+      xmlNodeSetName(theNode, (localName == NULL) ? xmlName : localName);
+      if (localName != NULL)
+        {
+          xmlFree(localName);
+        }
+      if (prefix != NULL)
+        {
+          xmlFree(prefix);
         }
     }
 }
@@ -2491,6 +4366,16 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 {
   xmlNodePtr theNode = internal->node.node;
 
+  if (NSXMLDocumentKind == internal->kind)
+    {
+      ASSIGNCOPY(internal->objectValue, string);
+      return;
+    }
+  if (isDeclaration(theNode))
+    {
+      setDeclarationValue(theNode, string);
+      return;
+    }
   if (theNode->type == XML_NAMESPACE_DECL)
     {
       xmlNsPtr ns = (xmlNsPtr)theNode;
@@ -2511,7 +4396,8 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
           
           while ((subNode = [enumerator nextObject]) != nil)
             {
-              if ([subNode kind] != NSXMLAttributeKind)
+              if ([subNode kind] != NSXMLAttributeKind
+                && [subNode kind] != NSXMLNamespaceKind)
                 {
                   [subNode detach];
                 }
@@ -2528,7 +4414,8 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
         {
           /* xmlNodeSetContent() parses entity references here. */
           xmlNodeSetContent(theNode, NULL);
-          if ([string length] > 0)
+          if ([string length] > 0
+            || (string != nil && internal->kind == NSXMLElementKind))
             {
               xmlAddChild(theNode,
                 xmlNewDocText(theNode->doc, XMLSTRING(string)));
@@ -2553,62 +4440,34 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
   if ((theNode->type == XML_ATTRIBUTE_NODE)
     || (theNode->type == XML_ELEMENT_NODE))
     {
-      const xmlChar *uri = XMLSTRING(URI);
-      xmlNsPtr ns;
-      
-      if (uri == NULL)
+      const xmlChar	*prefix = (theNode->ns == NULL)
+	? NULL : theNode->ns->prefix;
+      xmlNsPtr		ns = NULL;
+
+      internal->hasURI = YES;
+      if (URI == nil && prefix == NULL)
         {
           theNode->ns = NULL;
           return;
         }
-
-      ns = xmlSearchNsByHref(theNode->doc, theNode, uri);
+      if (URI != nil)
+	{
+	  ns = GSXMLDeclaredNs(theNode, prefix);
+	  if (ns != NULL && !xmlStrEqual(ns->href, XMLSTRING(URI)))
+	    {
+	      ns = NULL;
+	    }
+	}
       if (ns == NULL)
         {
-          if ((theNode->ns != NULL && theNode->ns->href == NULL))
-            {
-              theNode->ns->href = xmlStrdup(uri);
-              return;
-            }
-          /*
-          if (theNode->type == XML_ELEMENT_NODE)
-            {
-              //ns = xmlNewNs(theNode, uri, (const xmlChar *)"");
-              ns = xmlNewNs(theNode, uri, NULL);
-            }
-          else
-          */
-            {
-              xmlNsPtr oldNs;
-              
-              if (ensure_oldNs(theNode))
-		{
-		  internal->detached = theNode->doc;
-		}
-              
-              // Fake the name space and fix it later
-              // This function is private, so re reimplemt it.
-              //ns = xmlDOMWrapStoreNs(node->doc, NULL, prefix);
-              oldNs = theNode->doc->oldNs;
-              while (oldNs)
-                {
-                  if (oldNs->href != NULL && xmlStrEqual(oldNs->href, uri))
-                    {
-                      ns = oldNs;
-                      break;
-                    }
-                  if (oldNs->next == NULL)
-                  {
-                    ns = xmlNewNs(NULL, uri, NULL);
-                    oldNs->next = ns;
-                    break;
-                  }
-                  oldNs = oldNs->next;
-                }
-            }
+          if (ensure_oldNs(theNode))
+	    {
+	      internal->detached = theNode->doc;
+	    }
+	  ns = GSXMLPlaceholderNs(theNode->doc, prefix,
+	    (URI == nil) ? NULL : XMLSTRING(URI));
         }
-      
-      xmlSetNs(theNode, ns);
+      theNode->ns = ns;
     }
 }
 
@@ -2641,90 +4500,149 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
 
 - (NSString*) XMLStringWithOptions: (NSUInteger)theOptions
 {
-  NSString     *string = nil;
-  xmlBufferPtr buffer;
-  int error = 0;
-  int xmlOptions = 0;
+  xmlDocPtr	doc;
+  NSData	*data = nil;
 
-  buffer = xmlBufferCreate();
-  if (buffer == NULL)
+  switch (internal->kind)
     {
-      // FIXME: xmlGetLastError()
-      return nil;
-    }
+      case NSXMLElementKind:
+      case NSXMLTextKind:
+      case NSXMLCommentKind:
+      case NSXMLProcessingInstructionKind:
+	doc = GSXMLNewOutputDocument();
+	GSXMLOutputNode(self, doc, (xmlNodePtr)doc, theOptions);
+	if (doc->children != NULL)
+	  {
+	    data = GSXMLSavedNode(doc->children, "UTF-8");
+	  }
+	xmlFreeDoc(doc);
+	return AUTORELEASE([[NSString alloc] initWithData: data
+						 encoding: NSUTF8StringEncoding]);
 
-  // XML_SAVE_XHTML XML_SAVE_AS_HTML XML_SAVE_NO_DECL XML_SAVE_NO_XHTML
-#if LIBXML_VERSION >= 20702
-  xmlOptions |= XML_SAVE_AS_XML;
-#endif
-#if LIBXML_VERSION >= 20708
-  if (theOptions & NSXMLNodePreserveWhitespace)
-    {
-      xmlOptions |= XML_SAVE_WSNONSIG;
-    }
-#endif
-#if LIBXML_VERSION >= 20622
-  //NSXMLNodeExpandEmptyElement is the default
-  if ((theOptions & NSXMLNodeCompactEmptyElement) == 0)
-    {
-      xmlOptions |= XML_SAVE_NO_EMPTY;
-    }
-#endif
-#if LIBXML_VERSION >= 20617
-  if (theOptions & NSXMLNodePrettyPrint)
-    {
-      xmlOptions |= XML_SAVE_FORMAT;
-    }
-#endif
-  
-#if LIBXML_VERSION >= 20623
-  {
-    xmlSaveCtxtPtr ctxt;
+      case NSXMLAttributeKind:
+	{
+	  xmlNodePtr	holder;
+	  xmlAttrPtr	attr;
+	  NSString	*s;
 
-    ctxt = xmlSaveToBuffer(buffer, "utf-8", xmlOptions);
-    xmlSaveTree(ctxt, internal->node.node);
-    error = xmlSaveClose(ctxt);
-  }
-#else
-  {
-    xmlDocPtr doc = NULL;
+	  doc = GSXMLNewOutputDocument();
+	  holder = xmlNewDocNode(doc, NULL, (const xmlChar *)"x", NULL);
+	  xmlDocSetRootElement(doc, holder);
+	  attr = xmlNewProp(holder, XMLSTRING([self name]),
+	    XMLSTRING([self stringValue]));
+	  data = GSXMLSavedNode((xmlNodePtr)attr, "UTF-8");
+	  xmlFreeDoc(doc);
+	  s = AUTORELEASE([[NSString alloc] initWithData: data
+						encoding: NSUTF8StringEncoding]);
+	  return [s stringByTrimmingCharactersInSet:
+	    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	}
 
-    if (internal->node.node->type != XML_NAMESPACE_DECL)
-      {
-        doc = internal->node.node->doc;
-      }
-    error = xmlNodeDump(buffer, doc, internal->node.node, 1, 1);
-  }
-#endif
-  if (-1 == error)
-    {
-      xmlBufferFree(buffer);
-      return nil;
+      case NSXMLElementDeclarationKind:
+      case NSXMLAttributeDeclarationKind:
+      case NSXMLEntityDeclarationKind:
+      case NSXMLNotationDeclarationKind:
+	return GSXMLDeclarationString(internal->node.node);
+
+      case NSXMLDTDKind:
+	{
+	  NSMutableString	*s = [NSMutableString string];
+	  xmlNodePtr		cur;
+
+	  for (cur = internal->node.node->children; cur != NULL;
+	    cur = cur->next)
+	    {
+	      NSString	*d = GSXMLDeclarationString(cur);
+
+	      if ([d length] > 0)
+		{
+		  [s appendFormat: @"    %@\n", d];
+		}
+	    }
+	  return s;
+	}
+
+      default:
+	break;
     }
+  return [self _XMLStringWithLibxmlOptions: theOptions];
+}
 
-#if LIBXML_VERSION >= 21300
-  string
-    = StringFromXMLString(xmlBufferContent(buffer), xmlBufferLength(buffer));
-#else
-  string = StringFromXMLString(buffer->content, buffer->use);
-#endif
-  xmlBufferFree(buffer);
+- (NSString*) _XPathStep
+{
+  NSXMLNode	*p = [self parent];
+  NSUInteger	position = 1;
+  NSUInteger	i;
+  NSArray	*siblings;
 
-  if ([self kind] == NSXMLTextKind)
+  switch (internal->kind)
     {
-      return string;
-    }
-  else
-    {
-      return [string stringByTrimmingCharactersInSet: 
-                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+      case NSXMLAttributeKind:
+	return [NSString stringWithFormat: @"@%@", [self name]];
+      case NSXMLNamespaceKind:
+	return [NSString stringWithFormat: @"namespace::%@", [self name]];
+      case NSXMLElementKind:
+	if (p == nil)
+	  {
+	    return [self name];
+	  }
+	siblings = [p children];
+	for (i = 0; i < [siblings count]; i++)
+	  {
+	    NSXMLNode	*s = [siblings objectAtIndex: i];
+
+	    if (s == self)
+	      {
+		break;
+	      }
+	    if ([s kind] == NSXMLElementKind
+	      && [[s name] isEqualToString: [self name]])
+	      {
+		position++;
+	      }
+	  }
+	return [NSString stringWithFormat: @"%@[%lu]",
+	  [self name], (unsigned long)position];
+      default:
+	if (p == nil)
+	  {
+	    return @"";
+	  }
+	return [NSString stringWithFormat: @"node()[%lu]",
+	  (unsigned long)[self index] + 1];
     }
 }
 
 - (NSString*) XPath
 {
-  xmlNodePtr theNode = internal->node.node;
-  return StringFromXMLStringPtr(xmlGetNodePath(theNode));
+  NSMutableArray	*steps = [NSMutableArray array];
+  NSXMLNode		*node = self;
+  NSXMLNode		*top = self;
+
+  if ([self kind] == NSXMLDocumentKind)
+    {
+      return @"";
+    }
+  while ([top parent] != nil)
+    {
+      top = [top parent];
+    }
+  if ([top kind] == NSXMLDocumentKind)
+    {
+      while (node != top)
+	{
+	  [steps insertObject: [node _XPathStep] atIndex: 0];
+	  node = [node parent];
+	}
+      return [@"/" stringByAppendingString:
+	[steps componentsJoinedByString: @"/"]];
+    }
+  while (node != nil)
+    {
+      [steps insertObject: [node _XPathStep] atIndex: 0];
+      node = [node parent];
+    }
+  return [steps componentsJoinedByString: @"/"];
 }
 
 - (NSArray*) nodesForXPath: (NSString*)anxpath error: (NSError**)error
@@ -2740,14 +4658,21 @@ execute_xpath(xmlNodePtr node, NSString *xpath_exp, NSDictionary *constants,
       return nil;
     }
 
-  return execute_xpath(theNode, anxpath, nil, YES, error);
+  return execute_xpath(self, anxpath, nil, YES, error);
 }
 
  - (NSArray*) objectsForXQuery: (NSString*)xquery
 		     constants: (NSDictionary*)constants
 		         error: (NSError**)error
 {
-  return [self notImplemented: _cmd];
+  xmlNodePtr theNode = internal->node.node;
+
+  if (NSXMLInvalidKind == internal->kind || theNode == NULL
+    || theNode->type == XML_NAMESPACE_DECL)
+    {
+      return nil;
+    }
+  return execute_xpath(self, xquery, constants, NO, error);
 }
 
 - (NSArray*) objectsForXQuery: (NSString*)xquery error: (NSError**)error

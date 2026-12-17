@@ -41,6 +41,8 @@
 #include <libxml/HTMLparser.h>
 #include <libxml/xmlmemory.h>
 #include <libxml/xmlsave.h>
+#include <libxml/xmlwriter.h>
+#include <libxml/c14n.h>
 #include <libxml/xpath.h>
 #include <libxml/xpathInternals.h>
 
@@ -67,37 +69,23 @@
 #define	XMLSTRING(X)	((const unsigned char*)[X UTF8String])
 
 void cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
+xmlNsPtr GSXMLPlaceholderNs(xmlDocPtr doc, const xmlChar *prefix,
+  const xmlChar *href) GS_ATTRIB_PRIVATE;
+xmlNsPtr GSXMLDeclaredNs(xmlNodePtr node, const xmlChar *prefix) GS_ATTRIB_PRIVATE;
+xmlNsPtr GSXMLScopeNs(xmlNodePtr node, const xmlChar *prefix) GS_ATTRIB_PRIVATE;
+void GSXMLBindWaiting(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
+
 BOOL ensure_oldNs(xmlNodePtr node) GS_ATTRIB_PRIVATE;
+void GSXMLKeepPlaceholders(xmlNodePtr node, xmlDocPtr from, xmlDocPtr to,
+  BOOL siblings) GS_ATTRIB_PRIVATE;
 
 inline static unsigned char *XMLStringCopy(NSString *source)
 {
-  char *xmlstr;
-  unsigned int len;
-
-  if (source == NULL)
-  {
-      return NULL;
-  }
-
-  len = [source maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
-  if (len == 0)
+  if (source == nil)
     {
       return NULL;
     }
-
-  xmlstr = malloc(len);
-  if (xmlstr == NULL)
-    {
-      return NULL;
-    }
-
-  if (![source getCString:xmlstr maxLength:len encoding:NSUTF8StringEncoding])
-    {
-      free(xmlstr);
-      return NULL;
-    }
-
-  return (unsigned char *)xmlstr;
+  return xmlStrdup((const xmlChar *)[source UTF8String]);
 }
 
 inline static NSString*
@@ -182,6 +170,8 @@ union\
   id              	objectValue; \
   NSMutableArray 	*subNodes; \
   xmlDoc		*detached; \
+  BOOL			hasURI; \
+  NSXMLNode		*nsParent; \
 
 
 /* When using the non-fragile ABI, the instance variables are exposed to the
@@ -225,7 +215,9 @@ union\
  * This macro needs to be defined before the NSXMLElement.h header
  * is imported and before GSInternal.h is imported.
  */
-#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS)
+#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
+  BOOL		attributesAdded; \
+
 
 
 #import "Foundation/NSArray.h"
@@ -244,6 +236,25 @@ union\
 
 #ifdef	HAVE_LIBXML
 
+xmlDocPtr GSXMLNewOutputDocument(void) GS_ATTRIB_PRIVATE;
+void GSXMLOutputNode(NSXMLNode *node, xmlDocPtr doc, xmlNodePtr parent,
+  NSUInteger options) GS_ATTRIB_PRIVATE;
+NSData *GSXMLSavedNode(xmlNodePtr node, const char *encoding) GS_ATTRIB_PRIVATE;
+NSString *GSXMLDeclarationString(xmlNodePtr declaration) GS_ATTRIB_PRIVATE;
+xmlNodePtr GSXMLAddDeclaration(xmlNodePtr src, xmlDtdPtr dtd,
+  xmlNodePtr before) GS_ATTRIB_PRIVATE;
+void GSXMLAddNotationNodes(xmlDtdPtr dtd, xmlDtdPtr from) GS_ATTRIB_PRIVATE;
+void GSXMLCopyDeclarations(xmlDtdPtr from, xmlDtdPtr to) GS_ATTRIB_PRIVATE;
+void GSXMLRemoveDeclaration(xmlNodePtr n) GS_ATTRIB_PRIVATE;
+void GSXMLFreeDocument(xmlDocPtr doc) GS_ATTRIB_PRIVATE;
+void GSXMLSetDeclarationType(xmlNodePtr n, int type) GS_ATTRIB_PRIVATE;
+void GSXMLSetDeclarationField(xmlNodePtr n, const xmlChar **field,
+  NSString *value) GS_ATTRIB_PRIVATE;
+void GSXMLFreeDTD(xmlDtdPtr dtd) GS_ATTRIB_PRIVATE;
+xmlDocPtr GSXMLNewHolder(const xmlChar *name, const xmlChar *publicID,
+  const xmlChar *systemID) GS_ATTRIB_PRIVATE;
+xmlDtdPtr GSXMLParseDTD(NSData *data) GS_ATTRIB_PRIVATE;
+
 // Private methods to manage libxml pointers...
 @interface NSXMLNode (Private)
 - (void *) _node;
@@ -255,6 +266,10 @@ union\
 - (xmlNodePtr) _childNodeAtIndex: (NSUInteger)index;
 - (void) _insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index;
 - (void) _invalidate;
+- (NSString*) _XMLStringWithLibxmlOptions: (NSUInteger)theOptions;
+- (void) _setNamespaceParent: (NSXMLNode*)element;
+- (BOOL) _moveToDTD: (xmlDtdPtr)dtd before: (xmlNodePtr)before;
+- (void) _moveDTDToDocument: (xmlDocPtr)doc;
 @end
 
 #endif /* HAVE_LIBXML */
