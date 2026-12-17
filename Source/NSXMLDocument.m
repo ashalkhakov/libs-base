@@ -51,7 +51,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (void) _appendStringValueToString: (NSMutableString*)string
 {
-  NSEnumerator	*e = [internal->children objectEnumerator];
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
   NSXMLNode	*child;
 
   while ((child = [e nextObject]) != nil)
@@ -60,60 +60,24 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
     }
 }
 
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions
+- (NSInteger) _standaloneValue
 {
-  BOOL		pretty = (theOptions & NSXMLNodePrettyPrint) ? YES : NO;
-  NSEnumerator	*e;
-  NSXMLNode	*child;
+  return internal->standaloneValue;
+}
 
-  if (internal->contentKind == NSXMLDocumentTextKind)
-    {
-      [self _appendStringValueToString: string];
-      return;
-    }
-  if (internal->version != nil || internal->encoding != nil
-    || internal->standalone == 1)
-    {
-      [string appendFormat: @"<?xml version=\"%@\"",
-	(internal->version == nil) ? @"1.0" : internal->version];
-      if (internal->encoding != nil)
-	{
-	  [string appendFormat: @" encoding=\"%@\"", internal->encoding];
-	}
-      if (internal->standalone == 1)
-	{
-	  [string appendString: @" standalone=\"yes\""];
-	}
-      [string appendString: @"?>"];
-    }
-  if (internal->DTD != nil)
-    {
-      if ([string length] > 0)
-	{
-	  [string appendString: @"\n"];
-	}
-      [string appendString: [internal->DTD _documentTypeDeclaration]];
-    }
-  e = [internal->children objectEnumerator];
-  while ((child = [e nextObject]) != nil)
-    {
-      if (pretty && NO == [string hasSuffix: @"\n"])
-	{
-	  [string appendString: @"\n"];
-	}
-      [child _appendXMLToString: string options: theOptions];
-    }
+- (NSString*) _versionString
+{
+  return internal->versionString;
 }
 
 - (void) _setVersionString: (NSString*)aString
 {
-  ASSIGNCOPY(internal->version, aString);
+  ASSIGNCOPY(internal->versionString, aString);
 }
 
 - (void) _setStandaloneValue: (NSInteger)value
 {
-  internal->standalone = value;
+  internal->standaloneValue = value;
 }
 
 @end
@@ -130,8 +94,8 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
   if (GS_EXISTS_INTERNAL)
     {
       RELEASE(internal->MIMEType);
-      RELEASE(internal->encoding);
-      RELEASE(internal->version);
+      RELEASE(internal->charset);
+      RELEASE(internal->versionString);
       RELEASE(internal->DTD);
     }
   DEALLOC
@@ -139,7 +103,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSString*) characterEncoding
 {
-  return internal->encoding;
+  return internal->charset;
 }
 
 - (NSXMLDocumentContentKind) documentContentKind
@@ -229,7 +193,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
       self = [super initWithKind: theKind options: theOptions];
       if (self != nil)
 	{
-	  internal->standalone = -1;
+	  internal->standaloneValue = -1;
 	}
     }
   else
@@ -284,7 +248,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (BOOL) isStandalone
 {
-  return (internal->standalone == 1);
+  return (internal->standaloneValue == 1);
 }
 
 - (NSString*) MIMEType
@@ -294,7 +258,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSXMLElement*) rootElement
 {
-  NSEnumerator	*e = [internal->children objectEnumerator];
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
   NSXMLNode	*child;
 
   while ((child = [e nextObject]) != nil)
@@ -309,7 +273,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (void) setCharacterEncoding: (NSString*)encoding
 {
-  ASSIGNCOPY(internal->encoding, encoding);
+  ASSIGNCOPY(internal->charset, encoding);
 }
 
 - (void) setDocumentContentKind: (NSXMLDocumentContentKind)theContentKind
@@ -346,17 +310,17 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (void) setStandalone: (BOOL)standalone
 {
-  internal->standalone = standalone ? 1 : 0;
+  internal->standaloneValue = standalone ? 1 : 0;
 }
 
 - (void) setURI: (NSString*)URI
 {
-  ASSIGNCOPY(internal->URI, URI);
+  ASSIGNCOPY(internal->nodeURI, URI);
 }
 
 - (NSString*) URI
 {
-  return internal->URI;
+  return internal->nodeURI;
 }
 
 - (void) setVersion: (NSString*)version
@@ -364,7 +328,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
   if (version == nil || [version isEqualToString: @"1.0"]
     || [version isEqualToString: @"1.1"])
     {
-      ASSIGNCOPY(internal->version, version);
+      ASSIGNCOPY(internal->versionString, version);
     }
   else
     {
@@ -375,7 +339,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSString*) version
 {
-  return internal->version;
+  return internal->versionString;
 }
 
 - (NSString*) stringValue
@@ -453,24 +417,27 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSData *) XMLDataWithOptions: (NSUInteger)theOptions
 {
-  NSString		*xmlString = [self XMLStringWithOptions: theOptions];
-  NSStringEncoding	enc = NSUTF8StringEncoding;
-  NSData		*data = nil;
+  if (internal->contentKind == NSXMLDocumentTextKind)
+    {
+      NSStringEncoding	enc = 0;
 
-  if (internal->encoding != nil)
-    {
-      enc = [GSMimeDocument encodingFromCharset: internal->encoding];
-      if (enc == 0)
+      if (internal->charset != nil)
 	{
-	  enc = NSUTF8StringEncoding;
+	  enc = [GSMimeDocument encodingFromCharset: internal->charset];
 	}
+      return [[self stringValue] dataUsingEncoding:
+	(enc == 0) ? NSUTF8StringEncoding : enc];
     }
-  data = [xmlString dataUsingEncoding: enc allowLossyConversion: NO];
-  if (data == nil)
+  return [GSXMLLibxml XMLDataForDocument: self options: theOptions];
+}
+
+- (NSString*) XMLStringWithOptions: (NSUInteger)theOptions
+{
+  if (internal->contentKind == NSXMLDocumentTextKind)
     {
-      data = [xmlString dataUsingEncoding: NSUTF8StringEncoding];
+      return [self stringValue];
     }
-  return data;
+  return [super XMLStringWithOptions: theOptions];
 }
 
 - (id) objectByApplyingXSLT: (NSData*)xslt
@@ -517,9 +484,9 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
   [c setMIMEType: [self MIMEType]];
   [c setDocumentContentKind: [self documentContentKind]];
-  [c setCharacterEncoding: internal->encoding];
-  [c _setVersionString: internal->version];
-  [c _setStandaloneValue: internal->standalone];
+  [c setCharacterEncoding: internal->charset];
+  [c _setVersionString: internal->versionString];
+  [c _setStandaloneValue: internal->standaloneValue];
   [c setDTD: dtd];
   RELEASE(dtd);
   return c;

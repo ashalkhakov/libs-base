@@ -49,45 +49,6 @@ static NSMutableDictionary	*predefinedEntities = nil;
     }
 }
 
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions
-{
-  NSEnumerator	*e = [internal->children objectEnumerator];
-  NSXMLNode	*child;
-
-  while ((child = [e nextObject]) != nil)
-    {
-      [string appendString: @"    "];
-      [child _appendXMLToString: string options: theOptions];
-      [string appendString: @"\n"];
-    }
-}
-
-- (NSString*) _documentTypeDeclaration
-{
-  NSMutableString	*s = [NSMutableString string];
-  NSString		*n = [self name];
-
-  [s appendFormat: @"<!DOCTYPE %@", (n == nil) ? @"" : n];
-  if (internal->publicID != nil)
-    {
-      [s appendFormat: @" PUBLIC \"%@\" \"%@\"", internal->publicID,
-	(internal->systemID == nil) ? @"" : internal->systemID];
-    }
-  else if (internal->systemID != nil)
-    {
-      [s appendFormat: @" SYSTEM \"%@\"", internal->systemID];
-    }
-  if ([internal->children count] > 0)
-    {
-      [s appendString: @" [\n"];
-      [self _appendXMLToString: s options: 0];
-      [s appendString: @"]"];
-    }
-  [s appendString: @">\n"];
-  return s;
-}
-
 /* The first child of the given kind and name (and element name, for an
  * attribute declaration).
  */
@@ -95,7 +56,7 @@ static NSMutableDictionary	*predefinedEntities = nil;
 				name: (NSString*)name
 			 elementName: (NSString*)elementName
 {
-  NSEnumerator	*e = [internal->children objectEnumerator];
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
   NSXMLDTDNode	*child;
 
   while ((child = [e nextObject]) != nil)
@@ -150,8 +111,8 @@ static NSMutableDictionary	*predefinedEntities = nil;
 {
   if (GS_EXISTS_INTERNAL)
     {
-      RELEASE(internal->publicID);
-      RELEASE(internal->systemID);
+      RELEASE(internal->publicIdentifier);
+      RELEASE(internal->systemIdentifier);
     }
   DEALLOC
 }
@@ -199,8 +160,8 @@ static NSMutableDictionary	*predefinedEntities = nil;
 {
   NSXMLDTD	*c = [super copyWithZone: zone];
 
-  [c setPublicID: internal->publicID];
-  [c setSystemID: internal->systemID];
+  [c setPublicID: internal->publicIdentifier];
+  [c setSystemID: internal->systemIdentifier];
   return c;
 }
 
@@ -280,7 +241,7 @@ static NSMutableDictionary	*predefinedEntities = nil;
 
 - (NSString*) publicID
 {
-  return internal->publicID;
+  return internal->publicIdentifier;
 }
 
 - (void) removeChildAtIndex: (NSUInteger)index
@@ -301,17 +262,17 @@ static NSMutableDictionary	*predefinedEntities = nil;
 
 - (void) setPublicID: (NSString*)publicID
 {
-  ASSIGNCOPY(internal->publicID, publicID);
+  ASSIGNCOPY(internal->publicIdentifier, publicID);
 }
 
 - (void) setSystemID: (NSString*)systemID
 {
-  ASSIGNCOPY(internal->systemID, systemID);
+  ASSIGNCOPY(internal->systemIdentifier, systemID);
 }
 
 - (NSString*) systemID
 {
-  return internal->systemID;
+  return internal->systemIdentifier;
 }
 
 @end

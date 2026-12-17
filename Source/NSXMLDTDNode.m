@@ -29,106 +29,7 @@
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 
-static NSString *
-quoted(NSString *s)
-{
-  if ([s rangeOfString: @"\""].length > 0)
-    {
-      if ([s rangeOfString: @"'"].length == 0)
-	{
-	  return [NSString stringWithFormat: @"'%@'", s];
-	}
-      s = [s stringByReplacingOccurrencesOfString: @"\""
-				       withString: @"&#34;"];
-    }
-  return [NSString stringWithFormat: @"\"%@\"", s];
-}
-
 @implementation NSXMLDTDNode (Private)
-
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions
-{
-  NSString	*n = [self name];
-  NSString	*value = [self stringValue];
-
-  if (n == nil)
-    {
-      n = @"";
-    }
-  switch (internal->kind)
-    {
-      case NSXMLElementDeclarationKind:
-	if ([value length] == 0)
-	  {
-	    if (internal->DTDKind == NSXMLElementDeclarationEmptyKind)
-	      {
-		value = @"EMPTY";
-	      }
-	    else if (internal->DTDKind == NSXMLElementDeclarationAnyKind)
-	      {
-		value = @"ANY";
-	      }
-	  }
-	[string appendFormat: @"<!ELEMENT %@ %@>", n, value];
-	break;
-
-      case NSXMLAttributeDeclarationKind:
-	[string appendFormat: @"<!ATTLIST %@ %@ %@>",
-	  (internal->elementName == nil) ? @"" : internal->elementName, n,
-	  (internal->content == nil) ? @"CDATA #IMPLIED" : internal->content];
-	break;
-
-      case NSXMLEntityDeclarationKind:
-	[string appendString: @"<!ENTITY "];
-	if (internal->DTDKind == NSXMLEntityParameterKind)
-	  {
-	    [string appendString: @"% "];
-	  }
-	[string appendString: n];
-	if (internal->publicID != nil)
-	  {
-	    [string appendFormat: @" PUBLIC %@ %@", quoted(internal->publicID),
-	      quoted((internal->systemID == nil) ? @"" : internal->systemID)];
-	  }
-	else if (internal->systemID != nil)
-	  {
-	    [string appendFormat: @" SYSTEM %@", quoted(internal->systemID)];
-	  }
-	else
-	  {
-	    [string appendFormat: @" %@", quoted(value)];
-	  }
-	if (internal->notationName != nil)
-	  {
-	    [string appendFormat: @" NDATA %@", internal->notationName];
-	  }
-	[string appendString: @">"];
-	break;
-
-      case NSXMLNotationDeclarationKind:
-	[string appendFormat: @"<!NOTATION %@", n];
-	if (internal->publicID != nil)
-	  {
-	    [string appendFormat: @" PUBLIC %@", quoted(internal->publicID)];
-	    if (internal->systemID != nil)
-	      {
-		[string appendFormat: @" %@", quoted(internal->systemID)];
-	      }
-	  }
-	else
-	  {
-	    [string appendFormat: @" SYSTEM %@",
-	      quoted((internal->systemID == nil) ? @"" : internal->systemID)];
-	  }
-	[string appendString: @">"];
-	break;
-
-      default:
-	[super _appendXMLToString: string options: theOptions];
-	break;
-    }
-}
 
 - (NSString*) _content
 {
@@ -158,9 +59,9 @@ quoted(NSString *s)
 {
   if (GS_EXISTS_INTERNAL)
     {
-      RELEASE(internal->publicID);
-      RELEASE(internal->systemID);
-      RELEASE(internal->notationName);
+      RELEASE(internal->publicIdentifier);
+      RELEASE(internal->systemIdentifier);
+      RELEASE(internal->notation);
       RELEASE(internal->elementName);
       RELEASE(internal->content);
     }
@@ -172,9 +73,9 @@ quoted(NSString *s)
   NSXMLDTDNode	*c = [super copyWithZone: zone];
 
   [c setDTDKind: internal->DTDKind];
-  [c setPublicID: internal->publicID];
-  [c setSystemID: internal->systemID];
-  [c setNotationName: internal->notationName];
+  [c setPublicID: internal->publicIdentifier];
+  [c setSystemID: internal->systemIdentifier];
+  [c setNotationName: internal->notation];
   [c _setElementName: internal->elementName];
   [c _setContent: internal->content];
   return c;
@@ -221,17 +122,17 @@ quoted(NSString *s)
 
 - (BOOL) isExternal
 {
-  return (internal->systemID != nil) ? YES : NO;
+  return (internal->systemIdentifier != nil) ? YES : NO;
 }
 
 - (NSString*) notationName
 {
-  return internal->notationName;
+  return internal->notation;
 }
 
 - (NSString*) publicID
 {
-  return internal->publicID;
+  return internal->publicIdentifier;
 }
 
 - (void) setDTDKind: (NSXMLDTDNodeKind)nodeKind
@@ -241,22 +142,22 @@ quoted(NSString *s)
 
 - (void) setNotationName: (NSString*)notationName
 {
-  ASSIGNCOPY(internal->notationName, notationName);
+  ASSIGNCOPY(internal->notation, notationName);
 }
 
 - (void) setPublicID: (NSString*)publicID
 {
-  ASSIGNCOPY(internal->publicID, publicID);
+  ASSIGNCOPY(internal->publicIdentifier, publicID);
 }
 
 - (void) setSystemID: (NSString*)systemID
 {
-  ASSIGNCOPY(internal->systemID, systemID);
+  ASSIGNCOPY(internal->systemIdentifier, systemID);
 }
 
 - (NSString*) systemID
 {
-  return internal->systemID;
+  return internal->systemIdentifier;
 }
 
 @end

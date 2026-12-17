@@ -50,84 +50,33 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (void) _appendAttribute: (NSXMLNode*)attribute
 {
-  if (internal->attributes == nil)
+  if (internal->attributeNodes == nil)
     {
-      internal->attributes = [NSMutableArray new];
+      internal->attributeNodes = [NSMutableArray new];
     }
-  [internal->attributes addObject: attribute];
+  [internal->attributeNodes addObject: attribute];
   [attribute _setParent: self];
 }
 
 - (void) _appendNamespace: (NSXMLNode*)aNamespace
 {
-  if (internal->namespaces == nil)
+  if (internal->namespaceNodes == nil)
     {
-      internal->namespaces = [NSMutableArray new];
+      internal->namespaceNodes = [NSMutableArray new];
     }
-  [internal->namespaces addObject: aNamespace];
+  [internal->namespaceNodes addObject: aNamespace];
   [aNamespace _setParent: self];
 }
 
 - (void) _appendStringValueToString: (NSMutableString*)string
 {
-  NSEnumerator	*e = [internal->children objectEnumerator];
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
   NSXMLNode	*child;
 
   while ((child = [e nextObject]) != nil)
     {
       [child _appendStringValueToString: string];
     }
-}
-
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions
-{
-  NSString	*n = [self name];
-  NSEnumerator	*e;
-  NSXMLNode	*node;
-
-  if (n == nil)
-    {
-      n = @"";
-    }
-  [string appendFormat: @"<%@", n];
-  e = [internal->namespaces objectEnumerator];
-  while ((node = [e nextObject]) != nil)
-    {
-      [string appendString: @" "];
-      [node _appendXMLToString: string options: theOptions];
-    }
-  e = [internal->attributes objectEnumerator];
-  while ((node = [e nextObject]) != nil)
-    {
-      [string appendString: @" "];
-      [node _appendXMLToString: string options: theOptions];
-    }
-  if ([internal->children count] == 0)
-    {
-      if (0 == (theOptions & NSXMLNodeExpandEmptyElement)
-	&& ((theOptions | internal->options) & NSXMLNodeCompactEmptyElement))
-	{
-	  [string appendString: @"/>"];
-	}
-      else
-	{
-	  [string appendFormat: @"></%@>", n];
-	}
-      return;
-    }
-  [string appendString: @">"];
-  if ([self _appendChildrenToString: string options: theOptions])
-    {
-      NSUInteger	count = [self _indentation];
-
-      [string appendString: @"\n"];
-      while (count-- > 0)
-	{
-	  [string appendString: @" "];
-	}
-    }
-  [string appendFormat: @"</%@>", n];
 }
 
 - (void) _detachChild: (NSXMLNode*)child
@@ -137,11 +86,11 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
   if ([child kind] == NSXMLAttributeKind)
     {
-      list = internal->attributes;
+      list = internal->attributeNodes;
     }
   else if ([child kind] == NSXMLNamespaceKind)
     {
-      list = internal->namespaces;
+      list = internal->namespaceNodes;
     }
   if (list == nil)
     {
@@ -194,18 +143,18 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
       NSEnumerator	*e;
       NSXMLNode		*node;
 
-      e = [internal->attributes objectEnumerator];
+      e = [internal->attributeNodes objectEnumerator];
       while ((node = [e nextObject]) != nil)
 	{
 	  [node _setParent: nil];
 	}
-      e = [internal->namespaces objectEnumerator];
+      e = [internal->namespaceNodes objectEnumerator];
       while ((node = [e nextObject]) != nil)
 	{
 	  [node _setParent: nil];
 	}
-      DESTROY(internal->attributes);
-      DESTROY(internal->namespaces);
+      DESTROY(internal->attributeNodes);
+      DESTROY(internal->namespaceNodes);
     }
   DEALLOC
 }
@@ -294,14 +243,14 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   NSEnumerator	*e;
   NSXMLNode	*node;
 
-  e = [internal->namespaces objectEnumerator];
+  e = [internal->namespaceNodes objectEnumerator];
   while ((node = [e nextObject]) != nil)
     {
       node = [node copyWithZone: zone];
       [c _appendNamespace: node];
       RELEASE(node);
     }
-  e = [internal->attributes objectEnumerator];
+  e = [internal->attributeNodes objectEnumerator];
   while ((node = [e nextObject]) != nil)
     {
       node = [node copyWithZone: zone];
@@ -387,9 +336,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (NSString*) URI
 {
-  if (internal->URI != nil)
+  if (internal->nodeURI != nil)
     {
-      return ([internal->URI length] == 0) ? nil : internal->URI;
+      return ([internal->nodeURI length] == 0) ? nil : internal->nodeURI;
     }
   return [self _URIForPrefix: [self prefix]];
 }
@@ -397,7 +346,7 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 - (NSArray*) elementsForName: (NSString*)name
 {
   NSMutableArray	*results = [NSMutableArray array];
-  NSEnumerator		*e = [internal->children objectEnumerator];
+  NSEnumerator		*e = [internal->childNodes objectEnumerator];
   NSXMLNode		*child;
   NSString		*prefix = [[self class] prefixForName: name];
 
@@ -430,7 +379,7 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 - (NSArray*) elementsForLocalName: (NSString*)localName URI: (NSString*)URI
 {
   NSMutableArray	*results = [NSMutableArray array];
-  NSEnumerator		*e = [internal->children objectEnumerator];
+  NSEnumerator		*e = [internal->childNodes objectEnumerator];
   NSXMLNode		*child;
 
   if ([URI length] == 0)
@@ -490,9 +439,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   NSEnumerator	*enumerator = [attributes objectEnumerator];
   NSXMLNode	*attribute;
 
-  while ([internal->attributes count] > 0)
+  while ([internal->attributeNodes count] > 0)
     {
-      [[internal->attributes lastObject] detach];
+      [[internal->attributeNodes lastObject] detach];
     }
   while ((attribute = [enumerator nextObject]) != nil)
     {
@@ -510,9 +459,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   NSEnumerator	*en = [attributes keyEnumerator];
   NSString	*key;
 
-  while ([internal->attributes count] > 0)
+  while ([internal->attributeNodes count] > 0)
     {
-      [[internal->attributes lastObject] detach];
+      [[internal->attributeNodes lastObject] detach];
     }
   while ((key = [en nextObject]) != nil)
     {
@@ -528,16 +477,16 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (NSArray*) attributes
 {
-  if (internal->attributes == nil)
+  if (internal->attributeNodes == nil)
     {
       return nil;
     }
-  return AUTORELEASE([internal->attributes copy]);
+  return AUTORELEASE([internal->attributeNodes copy]);
 }
 
 - (NSXMLNode*) attributeForName: (NSString*)name
 {
-  NSEnumerator	*e = [internal->attributes objectEnumerator];
+  NSEnumerator	*e = [internal->attributeNodes objectEnumerator];
   NSXMLNode	*attribute;
   NSString	*prefix;
 
@@ -565,7 +514,7 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 - (NSXMLNode*) attributeForLocalName: (NSString*)localName
                                  URI: (NSString*)URI
 {
-  NSEnumerator	*e = [internal->attributes objectEnumerator];
+  NSEnumerator	*e = [internal->attributeNodes objectEnumerator];
   NSXMLNode	*attribute;
 
   if ([URI length] == 0)
@@ -620,9 +569,9 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
   NSEnumerator	*en = [namespaces objectEnumerator];
   NSXMLNode	*aNamespace;
 
-  while ([internal->namespaces count] > 0)
+  while ([internal->namespaceNodes count] > 0)
     {
-      [[internal->namespaces lastObject] detach];
+      [[internal->namespaceNodes lastObject] detach];
     }
   while ((aNamespace = [en nextObject]) != nil)
     {
@@ -632,16 +581,16 @@ static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
 - (NSArray*) namespaces
 {
-  if (internal->namespaces == nil)
+  if (internal->namespaceNodes == nil)
     {
       return [NSArray array];
     }
-  return AUTORELEASE([internal->namespaces copy]);
+  return AUTORELEASE([internal->namespaceNodes copy]);
 }
 
 - (NSXMLNode*) namespaceForPrefix: (NSString*)name
 {
-  NSEnumerator	*e = [internal->namespaces objectEnumerator];
+  NSEnumerator	*e = [internal->namespaceNodes objectEnumerator];
   NSXMLNode	*aNamespace;
 
   if (name == nil)

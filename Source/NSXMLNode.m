@@ -44,60 +44,6 @@ static NSString		*predefinedURIs[5] = {
   @"http://www.w3.org/2003/11/xpath-local-functions"
 };
 
-NSString *
-GSXMLEscapedString(NSString *string, unichar quote)
-{
-  NSUInteger		length = [string length];
-  NSMutableString	*result = nil;
-  NSUInteger		start = 0;
-  NSUInteger		i;
-  unichar		*chars;
-
-  if (length == 0)
-    {
-      return @"";
-    }
-  chars = NSZoneMalloc(NSDefaultMallocZone(), length * sizeof(unichar));
-  [string getCharacters: chars];
-  for (i = 0; i < length; i++)
-    {
-      NSString	*entity = nil;
-
-      switch (chars[i])
-	{
-	  case '&':	entity = @"&amp;"; break;
-	  case '<':	entity = @"&lt;"; break;
-	  case '>':	entity = @"&gt;"; break;
-	  case '\r':	entity = @"&#13;"; break;
-	  case '"':	if (quote == '"') entity = @"&quot;"; break;
-	  case '\'':	if (quote == '\'') entity = @"&apos;"; break;
-	  case '\n':	if (quote != 0) entity = @"&#10;"; break;
-	  case '\t':	if (quote != 0) entity = @"&#9;"; break;
-	}
-      if (entity != nil)
-	{
-	  if (result == nil)
-	    {
-	      result = [NSMutableString stringWithCapacity: length + 8];
-	    }
-	  if (i > start)
-	    {
-	      [result appendString: [NSString stringWithCharacters: chars + start
-							    length: i - start]];
-	    }
-	  [result appendString: entity];
-	  start = i + 1;
-	}
-    }
-  if (result != nil && start < length)
-    {
-      [result appendString: [NSString stringWithCharacters: chars + start
-						    length: length - start]];
-    }
-  NSZoneFree(NSDefaultMallocZone(), chars);
-  return (result == nil) ? string : (NSString*)result;
-}
-
 /* The string an object value stands for, written as XML Schema does.
  */
 static NSString *
@@ -245,15 +191,6 @@ stringResolvingEntities(NSString *string)
   return result;
 }
 
-static void
-appendIndentation(NSMutableString *string, NSUInteger count)
-{
-  while (count-- > 0)
-    {
-      [string appendString: @" "];
-    }
-}
-
 @implementation NSXMLNode (Private)
 
 - (BOOL) _acceptsChild: (NSXMLNode*)aNode
@@ -266,128 +203,19 @@ appendIndentation(NSMutableString *string, NSUInteger count)
   [string appendString: [self stringValue]];
 }
 
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions
-{
-  NSString	*value = [self stringValue];
-  unichar	quote = '"';
-
-  if ((theOptions | internal->options) & NSXMLNodeUseSingleQuotes)
-    {
-      quote = '\'';
-    }
-  switch (internal->kind)
-    {
-      case NSXMLTextKind:
-	if (internal->options & NSXMLNodeIsCDATA)
-	  {
-	    [string appendString: @"<![CDATA["];
-	    [string appendString: [value stringByReplacingOccurrencesOfString:
-	      @"]]>" withString: @"]]]]><![CDATA[>"]];
-	    [string appendString: @"]]>"];
-	  }
-	else
-	  {
-	    [string appendString: GSXMLEscapedString(value, 0)];
-	  }
-	break;
-
-      case NSXMLCommentKind:
-	[string appendFormat: @"<!--%@-->", value];
-	break;
-
-      case NSXMLProcessingInstructionKind:
-	[string appendFormat: @"<?%@", [self name]];
-	if ([value length] > 0)
-	  {
-	    [string appendFormat: @" %@", value];
-	  }
-	[string appendString: @"?>"];
-	break;
-
-      case NSXMLAttributeKind:
-	[string appendFormat: @"%@=%C%@%C", [self name], quote,
-	  GSXMLEscapedString(value, quote), quote];
-	break;
-
-      case NSXMLNamespaceKind:
-	if ([[self name] length] > 0)
-	  {
-	    [string appendFormat: @"xmlns:%@=%C%@%C", [self name], quote,
-	      GSXMLEscapedString(value, quote), quote];
-	  }
-	else
-	  {
-	    [string appendFormat: @"xmlns=%C%@%C", quote,
-	      GSXMLEscapedString(value, quote), quote];
-	  }
-	break;
-
-      default:
-	break;
-    }
-}
-
-/* The children of the receiver written as content: each on a line of its
- * own when pretty printing and there is no text among them, else as they
- * are.  Returns whether the children went on lines of their own.
- */
-- (BOOL) _appendChildrenToString: (NSMutableString*)string
-			 options: (NSUInteger)theOptions
-{
-  NSArray	*kids = internal->children;
-  NSUInteger	count = [kids count];
-  NSUInteger	i;
-  BOOL		lines = NO;
-
-  if ((theOptions & NSXMLNodePrettyPrint) && count > 0)
-    {
-      lines = YES;
-      for (i = 0; i < count; i++)
-	{
-	  NSXMLNode	*kid = [kids objectAtIndex: i];
-
-	  if ([kid kind] == NSXMLTextKind)
-	    {
-	      lines = NO;
-	      break;
-	    }
-	}
-    }
-  for (i = 0; i < count; i++)
-    {
-      NSXMLNode	*kid = [kids objectAtIndex: i];
-
-      if (lines)
-	{
-	  [string appendString: @"\n"];
-	  appendIndentation(string, [kid _indentation]);
-	}
-      [kid _appendXMLToString: string options: theOptions];
-    }
-  return lines;
-}
-
 - (void) _detachChild: (NSXMLNode*)child
 {
   NSUInteger	index;
 
-  if (internal->children == nil)
+  if (internal->childNodes == nil)
     {
       return;
     }
-  index = [internal->children indexOfObjectIdenticalTo: child];
+  index = [internal->childNodes indexOfObjectIdenticalTo: child];
   if (index != NSNotFound)
     {
       [self _removeChildAtIndex: index];
     }
-}
-
-- (NSUInteger) _indentation
-{
-  NSUInteger	level = [self level];
-
-  return (level > 1) ? 4 * (level - 1) : 0;
 }
 
 - (void) _insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index
@@ -406,7 +234,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 		  format: @"[%@-%@] the child already has a parent",
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
     }
-  if (index > [internal->children count])
+  if (index > [internal->childNodes count])
     {
       [NSException raise: NSRangeException
 		  format: @"[%@-%@] index %"PRIuPTR" out of range",
@@ -428,11 +256,11 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 	    NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
 	}
     }
-  if (internal->children == nil)
+  if (internal->childNodes == nil)
     {
-      internal->children = [NSMutableArray new];
+      internal->childNodes = [NSMutableArray new];
     }
-  [internal->children insertObject: child atIndex: index];
+  [internal->childNodes insertObject: child atIndex: index];
   [child _setParent: self];
 }
 
@@ -440,25 +268,25 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 {
   NSXMLNode	*child;
 
-  if (index >= [internal->children count])
+  if (index >= [internal->childNodes count])
     {
       [NSException raise: NSRangeException
 		  format: @"[%@-%@] index %"PRIuPTR" out of range",
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd), index];
     }
-  child = [internal->children objectAtIndex: index];
+  child = [internal->childNodes objectAtIndex: index];
   AUTORELEASE(RETAIN(child));
   [child _setParent: nil];
-  [internal->children removeObjectAtIndex: index];
-  if ([internal->children count] == 0)
+  [internal->childNodes removeObjectAtIndex: index];
+  if ([internal->childNodes count] == 0)
     {
-      DESTROY(internal->children);
+      DESTROY(internal->childNodes);
     }
 }
 
 - (void) _setChildren: (NSArray*)nodes
 {
-  NSUInteger	count = [internal->children count];
+  NSUInteger	count = [internal->childNodes count];
   NSUInteger	i;
 
   while (count-- > 0)
@@ -728,27 +556,27 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 
 - (NSXMLNode*) childAtIndex: (NSUInteger)index
 {
-  if (index >= [internal->children count])
+  if (index >= [internal->childNodes count])
     {
       [NSException raise: NSRangeException
 		  format: @"[%@-%@] index %"PRIuPTR" out of range",
 	NSStringFromClass([self class]), NSStringFromSelector(_cmd), index];
     }
-  return [internal->children objectAtIndex: index];
+  return [internal->childNodes objectAtIndex: index];
 }
 
 - (NSUInteger) childCount
 {
-  return [internal->children count];
+  return [internal->childNodes count];
 }
 
 - (NSArray*) children
 {
-  if ([internal->children count] == 0)
+  if ([internal->childNodes count] == 0)
     {
       return nil;
     }
-  return AUTORELEASE([internal->children copy]);
+  return AUTORELEASE([internal->childNodes copy]);
 }
 
 - (void) _createInternal
@@ -759,17 +587,17 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 - (id) copyWithZone: (NSZone*)zone
 {
   NSXMLNode	*c;
-  NSUInteger	count = [internal->children count];
+  NSUInteger	count = [internal->childNodes count];
   NSUInteger	i;
 
   c = [[[self class] allocWithZone: zone] initWithKind: internal->kind
 					       options: internal->options];
-  ASSIGNCOPY(GSIVar(c, name), internal->name);
-  ASSIGNCOPY(GSIVar(c, URI), internal->URI);
+  ASSIGNCOPY(GSIVar(c, nodeName), internal->nodeName);
+  ASSIGNCOPY(GSIVar(c, nodeURI), internal->nodeURI);
   ASSIGN(GSIVar(c, objectValue), internal->objectValue);
   for (i = 0; i < count; i++)
     {
-      NSXMLNode	*child = [[internal->children objectAtIndex: i] copyWithZone: zone];
+      NSXMLNode	*child = [[internal->childNodes objectAtIndex: i] copyWithZone: zone];
 
       [c _insertChild: child atIndex: i];
       RELEASE(child);
@@ -786,16 +614,16 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 {
   if (GS_EXISTS_INTERNAL)
     {
-      NSEnumerator	*e = [internal->children objectEnumerator];
+      NSEnumerator	*e = [internal->childNodes objectEnumerator];
       NSXMLNode		*child;
 
       while ((child = [e nextObject]) != nil)
 	{
 	  [child _setParent: nil];
 	}
-      RELEASE(internal->children);
-      RELEASE(internal->name);
-      RELEASE(internal->URI);
+      RELEASE(internal->childNodes);
+      RELEASE(internal->nodeName);
+      RELEASE(internal->nodeURI);
       RELEASE(internal->objectValue);
       GS_DESTROY_INTERNAL(NSXMLNode);
     }
@@ -989,7 +817,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
     {
       case NSXMLElementKind:
       case NSXMLAttributeKind:
-	return [[self class] localNameForName: internal->name];
+	return [[self class] localNameForName: internal->nodeName];
       case NSXMLInvalidKind:
 	return nil;
       default:
@@ -1007,9 +835,9 @@ appendIndentation(NSMutableString *string, NSUInteger count)
       case NSXMLDocumentKind:
 	return nil;
       case NSXMLNamespaceKind:
-	return (internal->name == nil) ? @"" : internal->name;
+	return (internal->nodeName == nil) ? @"" : internal->nodeName;
       default:
-	return internal->name;
+	return internal->nodeName;
     }
 }
 
@@ -1108,7 +936,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
     {
       case NSXMLElementKind:
       case NSXMLAttributeKind:
-	return [[self class] prefixForName: internal->name];
+	return [[self class] prefixForName: internal->nodeName];
       case NSXMLInvalidKind:
 	return nil;
       default:
@@ -1174,7 +1002,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
       case NSXMLDocumentKind:
 	return;
       default:
-	ASSIGNCOPY(internal->name, name);
+	ASSIGNCOPY(internal->nodeName, name);
     }
 }
 
@@ -1198,10 +1026,10 @@ appendIndentation(NSMutableString *string, NSUInteger count)
     {
       case NSXMLElementKind:
       case NSXMLAttributeKind:
-	ASSIGNCOPY(internal->URI, (URI == nil) ? @"" : URI);
+	ASSIGNCOPY(internal->nodeURI, (URI == nil) ? @"" : URI);
 	break;
       case NSXMLDocumentKind:
-	ASSIGNCOPY(internal->URI, URI);
+	ASSIGNCOPY(internal->nodeURI, URI);
 	break;
       default:
 	break;
@@ -1213,7 +1041,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
   switch (internal->kind)
     {
       case NSXMLAttributeKind:
-	if (internal->URI == nil)
+	if (internal->nodeURI == nil)
 	  {
 	    NSString	*prefix = [self prefix];
 	    NSXMLNode	*p = [self parent];
@@ -1223,9 +1051,9 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 		return [(NSXMLElement*)p _URIForPrefix: prefix];
 	      }
 	  }
-	return ([internal->URI length] == 0) ? nil : internal->URI;
+	return ([internal->nodeURI length] == 0) ? nil : internal->nodeURI;
       case NSXMLDocumentKind:
-	return internal->URI;
+	return internal->nodeURI;
       default:
 	return nil;
     }
@@ -1238,10 +1066,7 @@ appendIndentation(NSMutableString *string, NSUInteger count)
 
 - (NSString*) XMLStringWithOptions: (NSUInteger)theOptions
 {
-  NSMutableString	*string = [NSMutableString string];
-
-  [self _appendXMLToString: string options: theOptions];
-  return string;
+  return [GSXMLLibxml XMLStringForNode: self options: theOptions];
 }
 
 - (NSString*) XPath

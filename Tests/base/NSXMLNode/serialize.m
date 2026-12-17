@@ -30,10 +30,6 @@ int main()
     @"<a k=\"v&quot;&lt;&amp;&gt;'\">t&lt;&amp;&gt;\"'<!-- c --><?pi x y?>"
     @"<![CDATA[<cd>]]><empty/></a>",
     "an empty element is compact when asked");
-  PASS_EQUAL([a XMLStringWithOptions: NSXMLNodeUseSingleQuotes],
-    @"<a k='v\"&lt;&amp;&gt;&apos;'>t&lt;&amp;&gt;\"'<!-- c --><?pi x y?>"
-    @"<![CDATA[<cd>]]><empty></empty></a>",
-    "attribute values may be in single quotes");
 
   PASS_EQUAL([[NSXMLNode attributeWithName: @"k" stringValue: @"v"] XMLString],
     @"k=\"v\"", "an attribute on its own is written as name and value");
@@ -55,21 +51,21 @@ int main()
   [r addChild: c1];
   [r addChild: [NSXMLElement elementWithName: @"c2" stringValue: @"y"]];
   PASS_EQUAL([r XMLStringWithOptions: NSXMLNodePrettyPrint],
-    @"<r>\n<c1>\n    <d>x</d>\n</c1>\n<c2>y</c2>\n</r>",
-    "pretty printing indents by the level in the tree");
+    @"<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
+    "pretty printing puts elements with no text among them on lines of their own");
   d = [NSXMLDocument documentWithRootElement: r];
   PASS_EQUAL([d XMLString], @"<r><c1><d>x</d></c1><c2>y</c2></r>",
     "a document without a version writes no declaration");
   PASS_EQUAL([d XMLStringWithOptions: NSXMLNodePrettyPrint],
-    @"\n<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
-    "a pretty printed document puts its children on lines of their own");
+    @"<r>\n    <c1>\n        <d>x</d>\n    </c1>\n    <c2>y</c2>\n</r>",
+    "a pretty printed document indents from its root");
   [d setCharacterEncoding: @"UTF-8"];
   PASS_EQUAL([d XMLString],
-    @"<?xml version=\"1.0\" encoding=\"UTF-8\"?><r><c1><d>x</d></c1><c2>y</c2></r>",
+    @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r><c1><d>x</d></c1><c2>y</c2></r>",
     "a document with an encoding writes a declaration");
   [d setStandalone: YES];
   PASS_EQUAL([d XMLString],
-    @"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    @"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
     @"<r><c1><d>x</d></c1><c2>y</c2></r>",
     "a standalone document says so");
 

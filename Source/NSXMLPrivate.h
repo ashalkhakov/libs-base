@@ -52,10 +52,10 @@
   NSUInteger	  	kind; \
   NSUInteger      	options; \
   NSXMLNode		*parent; \
-  NSString		*name; \
-  NSString		*URI; \
+  NSString		*nodeName; \
+  NSString		*nodeURI; \
   id              	objectValue; \
-  NSMutableArray 	*children; \
+  NSMutableArray 	*childNodes; \
 
 
 /* When using the non-fragile ABI, the instance variables are exposed to the
@@ -73,14 +73,14 @@
 #define GS_NSXMLDocument_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
   NSString     		*MIMEType; \
   NSInteger		contentKind; \
-  NSString		*encoding; \
-  NSString		*version; \
-  NSInteger		standalone; \
+  NSString		*charset; \
+  NSString		*versionString; \
+  NSInteger		standaloneValue; \
   NSXMLDTD		*DTD; \
 
 #define GS_NSXMLDTD_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
-  NSString		*publicID; \
-  NSString		*systemID; \
+  NSString		*publicIdentifier; \
+  NSString		*systemIdentifier; \
 
 /* 'elementName' is the element an attribute declaration is for, and
  * 'content' the part of a declaration after its name that no other
@@ -89,15 +89,15 @@
  */
 #define GS_NSXMLDTDNode_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
   NSUInteger		DTDKind; \
-  NSString		*publicID; \
-  NSString		*systemID; \
-  NSString		*notationName; \
+  NSString		*publicIdentifier; \
+  NSString		*systemIdentifier; \
+  NSString		*notation; \
   NSString		*elementName; \
   NSString		*content; \
 
 #define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
-  NSMutableArray	*attributes; \
-  NSMutableArray	*namespaces; \
+  NSMutableArray	*attributeNodes; \
+  NSMutableArray	*namespaceNodes; \
 
 
 #import "Foundation/NSArray.h"
@@ -119,10 +119,6 @@
 /* What the classes of the tree ask of one another.
  */
 @interface NSXMLNode (Private)
-/* Writes the receiver's XML to string, as -XMLStringWithOptions: does.
- */
-- (void) _appendXMLToString: (NSMutableString*)string
-		    options: (NSUInteger)theOptions;
 /* Appends the text an element's string value takes from the receiver.
  */
 - (void) _appendStringValueToString: (NSMutableString*)string;
@@ -137,11 +133,6 @@
 /* Unlinks child from the receiver.
  */
 - (void) _detachChild: (NSXMLNode*)child;
-/* The children written as content, one to a line when pretty printing
- * allows; returns whether they went on lines of their own.
- */
-- (BOOL) _appendChildrenToString: (NSMutableString*)string
-			 options: (NSUInteger)theOptions;
 /* The options the receiver was made or parsed with.
  */
 - (NSUInteger) _options;
@@ -149,9 +140,6 @@
 /* Sets the parent of a node being linked into or out of a tree.
  */
 - (void) _setParent: (NSXMLNode*)aNode;
-/* The number of spaces a pretty printed line of the receiver starts with.
- */
-- (NSUInteger) _indentation;
 /* The receiver's step in an XPath from its root.
  */
 - (NSString*) _XPathStep;
@@ -168,16 +156,18 @@
 @end
 
 @interface NSXMLDocument (Private)
+- (NSString*) _versionString;
 - (void) _setVersionString: (NSString*)aString;
 /* 1 for a standalone document, 0 for one that is not, -1 if not said.
  */
+- (NSInteger) _standaloneValue;
 - (void) _setStandaloneValue: (NSInteger)value;
 @end
 
 @interface NSXMLDTD (Private)
-/* The <!DOCTYPE ...> a document writes for the receiver.
- */
-- (NSString*) _documentTypeDeclaration;
+- (NSXMLDTDNode*) _declarationOfKind: (NSXMLNodeKind)theKind
+				name: (NSString*)name
+			 elementName: (NSString*)elementName;
 @end
 
 @interface NSXMLDTDNode (Private)
@@ -187,9 +177,9 @@
 - (void) _setContent: (NSString*)aString;
 @end
 
-/* The interfacer to libxml2: it parses XML into NSXML nodes, and runs
- * XPath, XSLT, validation and canonicalization on a temporary libxml2 copy
- * of an NSXML tree.  Built without libxml2, each of these fails.
+/* The interfacer to libxml2: it parses XML into NSXML nodes, and writes,
+ * and runs XPath, XSLT, validation and canonicalization on, a temporary
+ * libxml2 copy of an NSXML tree.  Built without libxml2, each of these fails.
  */
 @interface GSXMLLibxml : NSObject
 + (BOOL) readData: (NSData*)data
@@ -201,6 +191,9 @@
 	     intoDTD: (NSXMLDTD*)dtd
 	       error: (NSError**)error;
 + (NSXMLDTDNode*) DTDNodeWithXMLString: (NSString*)string;
++ (NSString*) XMLStringForNode: (NSXMLNode*)node options: (NSUInteger)options;
++ (NSData*) XMLDataForDocument: (NSXMLDocument*)document
+		       options: (NSUInteger)options;
 + (NSArray*) objectsForXPath: (NSString*)xpath
 		     context: (NSXMLNode*)node
 		   constants: (NSDictionary*)constants
@@ -215,10 +208,5 @@
 + (BOOL) validateDocument: (NSXMLDocument*)document
 		    error: (NSError**)error;
 @end
-
-/* The characters of string, escaped for XML text or for an attribute value
- * in the quote given (0 for text).
- */
-NSString *GSXMLEscapedString(NSString *string, unichar quote) GS_ATTRIB_PRIVATE;
 
 #endif	/* _INCLUDED_NSXMLPRIVATE_H */

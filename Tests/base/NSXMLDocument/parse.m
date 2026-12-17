@@ -41,7 +41,7 @@ int main()
   PASS_EQUAL([pc name], @"p:c", "a prefixed element keeps its prefix");
   PASS_EQUAL([pc prefix], @"p", "and has it as its prefix");
   PASS([[x XMLString] hasSuffix: @"?>\n<!DOCTYPE a [\n"
-    @"    <!ELEMENT a ANY>\n    <!ENTITY e \"ent\">\n]>\n"
+    @"<!ELEMENT a ANY>\n<!ENTITY e \"ent\">\n]>\n"
     @"<a xmlns=\"urn:d\" xmlns:p=\"urn:p\" p:k=\"1\" k=\"2\"><b>ent</b>"
     @"<p:c></p:c><!--x--></a>"], "the document is written back");
   [r detach];
