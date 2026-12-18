@@ -23,26 +23,96 @@
 
 #import "common.h"
 
-#if defined(HAVE_LIBXML)
-
 #define GSInternal	NSXMLDTDInternal
 
 #import "NSXMLPrivate.h"
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLDTD)
 
+static NSMutableDictionary	*predefinedEntities = nil;
+
+@implementation NSXMLDTD (Private)
+
+- (BOOL) _acceptsChild: (NSXMLNode*)aNode
+{
+  switch ([aNode kind])
+    {
+      case NSXMLEntityDeclarationKind:
+      case NSXMLElementDeclarationKind:
+      case NSXMLNotationDeclarationKind:
+      case NSXMLAttributeDeclarationKind:
+      case NSXMLCommentKind:
+      case NSXMLProcessingInstructionKind:
+	return YES;
+      default:
+	return NO;
+    }
+}
+
+/* The first child of the given kind and name (and element name, for an
+ * attribute declaration).
+ */
+- (NSXMLDTDNode*) _declarationOfKind: (NSXMLNodeKind)theKind
+				name: (NSString*)name
+			 elementName: (NSString*)elementName
+{
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
+  NSXMLDTDNode	*child;
+
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == theKind && [[child name] isEqualToString: name]
+	&& (elementName == nil
+	  || [[child _elementName] isEqualToString: elementName]))
+	{
+	  return child;
+	}
+    }
+  return nil;
+}
+
+@end
+
 @implementation NSXMLDTD
+
++ (void) initialize
+{
+  if (self == [NSXMLDTD class])
+    {
+      NSDictionary	*values;
+      NSEnumerator	*e;
+      NSString		*key;
+      NSXMLDTDNode	*node;
+
+      values = [NSDictionary dictionaryWithObjectsAndKeys:
+	@"<", @"lt", @">", @"gt", @"&", @"amp", @"\"", @"quot", @"'", @"apos",
+	nil];
+      predefinedEntities = [NSMutableDictionary new];
+      e = [values keyEnumerator];
+      while ((key = [e nextObject]) != nil)
+	{
+	  node = [[NSXMLDTDNode alloc]
+	    initWithKind: NSXMLEntityDeclarationKind];
+	  [node setName: key];
+	  [node setStringValue: [values objectForKey: key]];
+	  [node setDTDKind: NSXMLEntityPredefined];
+	  [predefinedEntities setObject: node forKey: key];
+	  RELEASE(node);
+	}
+    }
+}
 
 + (NSXMLDTDNode*) predefinedEntityDeclarationForName: (NSString*)name
 {
-  xmlEntityPtr node = xmlGetPredefinedEntity(XMLSTRING(name));
-  return (NSXMLDTDNode*)[self _objectForNode: (xmlNodePtr)node];
+  return [predefinedEntities objectForKey: name];
 }
 
 - (void) dealloc
 {
   if (GS_EXISTS_INTERNAL)
     {
+      RELEASE(internal->publicIdentifier);
+      RELEASE(internal->systemIdentifier);
     }
   DEALLOC
 }
@@ -55,89 +125,30 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 - (NSXMLDTDNode*) attributeDeclarationForName: (NSString*)name
                                   elementName: (NSString*)elementName
 {
-  xmlDtdPtr theNode = internal->node.dtd;
-  xmlNodePtr children = NULL;
-  const xmlChar *xmlName = XMLSTRING(name);
-  const xmlChar *xmlElementName = XMLSTRING(elementName);
-
-  if ((theNode == NULL) ||
-      (theNode->children == NULL))
-    {
-      return nil;
-    }
-     
- for (children = theNode->children; children; children = children->next)
-   {
-     if (children->type == XML_ATTRIBUTE_DECL)
-       {
-         xmlAttributePtr attr = (xmlAttributePtr)children;
-
-         if ((xmlStrcmp(attr->name, xmlName) == 0) &&
-             (xmlStrcmp(attr->elem, xmlElementName) == 0))
-           {
-             return (NSXMLDTDNode*)[NSXMLNode _objectForNode: children];
-           }
-       }
-   }
-
-  return nil;
+  return [self _declarationOfKind: NSXMLAttributeDeclarationKind
+			     name: name
+		      elementName: elementName];
 }
 
 - (NSXMLDTDNode*) elementDeclarationForName: (NSString*)name
 {
-  xmlDtdPtr theNode = internal->node.dtd;
-  xmlNodePtr children = NULL;
-  const xmlChar *xmlName = XMLSTRING(name);
-
-  if ((theNode == NULL) ||
-      (theNode->children == NULL))
-    {
-      return nil;
-    }
-     
- for (children = theNode->children; children; children = children->next)
-   {
-     if (children->type == XML_ELEMENT_DECL)
-       {
-         xmlElementPtr elem = (xmlElementPtr)children;
-
-         if (xmlStrcmp(elem->name, xmlName) == 0)
-           {
-             return (NSXMLDTDNode*)[NSXMLNode _objectForNode: children];
-           }
-       }
-   }
-
-  return nil;
+  return [self _declarationOfKind: NSXMLElementDeclarationKind
+			     name: name
+		      elementName: nil];
 }
 
 - (NSXMLDTDNode*) entityDeclarationForName: (NSString*)name
 {
-  //xmlGetEntityFromDtd 
-  xmlDtdPtr theNode = internal->node.dtd;
-  xmlNodePtr children = NULL;
-  const xmlChar *xmlName = XMLSTRING(name);
+  return [self _declarationOfKind: NSXMLEntityDeclarationKind
+			     name: name
+		      elementName: nil];
+}
 
-  if ((theNode == NULL) ||
-      (theNode->children == NULL))
-    {
-      return nil;
-    }
-     
- for (children = theNode->children; children; children = children->next)
-   {
-     if (children->type == XML_ENTITY_DECL)
-       {
-         xmlEntityPtr entity = (xmlEntityPtr)children;
-
-         if (xmlStrcmp(entity->name, xmlName) == 0)
-           {
-             return (NSXMLDTDNode*)[NSXMLNode _objectForNode: children];
-           }
-       }
-   }
-
-  return nil;
+- (NSXMLDTDNode*) notationDeclarationForName: (NSString*)name
+{
+  return [self _declarationOfKind: NSXMLNotationDeclarationKind
+			     name: name
+		      elementName: nil];
 }
 
 - (void) _createInternal
@@ -145,9 +156,18 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
   GS_CREATE_INTERNAL(NSXMLDTD);
 }
 
+- (id) copyWithZone: (NSZone*)zone
+{
+  NSXMLDTD	*c = [super copyWithZone: zone];
+
+  [c setPublicID: internal->publicIdentifier];
+  [c setSystemID: internal->systemIdentifier];
+  return c;
+}
+
 - (id) init
 {
-  return [super initWithKind: NSXMLDTDKind options: 0];
+  return [self initWithKind: NSXMLDTDKind options: 0];
 }
 
 - (id) initWithContentsOfURL: (NSURL*)url
@@ -158,6 +178,11 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
   NSXMLDTD	*doc;
 
   data = [NSData dataWithContentsOfURL: url];
+  if (data == nil)
+    {
+      DESTROY(self);
+      return nil;
+    }
   doc = [self initWithData: data options: mask error: error];
   [doc setURI: [url absoluteString]];
   return doc;
@@ -169,25 +194,14 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 {
   if ((self = [self initWithKind: NSXMLDTDKind options: mask]) != nil)
     {
-      NSXMLDocument *tempDoc = 
-	[[NSXMLDocument alloc] initWithData: data
-				    options: mask
-				      error: error];
-      if (tempDoc != nil)
+      if (NO == [GSXMLLibxml readDTDData: data
+				 options: mask
+				 intoDTD: self
+				   error: error])
 	{
-	  NSEnumerator	*enumerator;
-	  NSXMLNode 	*child;
-
-	  enumerator = [[tempDoc children] objectEnumerator];
-	  while ((child = [enumerator nextObject]) != nil)
-	    {
-	      [child detach]; // detach from document.
-	      [self addChild: child];
-	    }
-	  RELEASE(tempDoc);
+	  DESTROY(self);
 	}
     }
-
   return self;
 }
 
@@ -200,7 +214,7 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
   else
     {
       RELEASE(self);
-      /* This cast is here to keep clang quite that expects an init* method to 
+      /* This cast is here to keep clang quite that expects an init* method to
        * return an object of the same class, which is not true here.
        */
       self = (NSXMLDTD*)[[NSXMLNode alloc] initWithKind: theKind
@@ -211,21 +225,6 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 
 - (void) insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index
 {
-  NSXMLNodeKind	theKind = [child kind];
-  NSUInteger childCount = [self childCount];
-
-  // Check to make sure this is a valid addition...
-  NSAssert(nil != child, NSInvalidArgumentException);
-  NSAssert(index <= childCount, NSInvalidArgumentException);
-  NSAssert(nil == [child parent], NSInvalidArgumentException);
-  NSAssert(NSXMLAttributeKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDTDKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDocumentKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLElementKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLInvalidKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLNamespaceKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLTextKind != theKind, NSInvalidArgumentException);
-
   [self _insertChild: child atIndex: index];
 }
 
@@ -240,51 +239,14 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
     }
 }
 
-- (NSXMLDTDNode*) notationDeclarationForName: (NSString*)name
-{
-  xmlDtdPtr theNode = internal->node.dtd;
-  xmlNodePtr children = NULL;
-  const xmlChar *xmlName = XMLSTRING(name);
-
-  if ((theNode == NULL) ||
-      (theNode->children == NULL))
-    {
-      return nil;
-    }
-     
- for (children = theNode->children; children; children = children->next)
-   {
-     if (children->type == XML_NOTATION_NODE)
-       {
-         if (xmlStrcmp(children->name, xmlName) == 0)
-           {
-             return (NSXMLDTDNode*)[NSXMLNode _objectForNode: children];
-           }
-       }
-   }
-
-  return nil;
-}
-
 - (NSString*) publicID
 {
-  xmlDtd *theNode = internal->node.dtd;
-
-  return StringFromXMLStringPtr(theNode->ExternalID); 
+  return internal->publicIdentifier;
 }
 
 - (void) removeChildAtIndex: (NSUInteger)index
 {
-  NSXMLNode *child;
-
-  if (index >= [self childCount])
-    {
-      [NSException raise: NSRangeException
-                  format: @"index too large"];
-    }
-
-  child = [self childAtIndex: index];
-  [child detach];
+  [self _removeChildAtIndex: index];
 }
 
 - (void) replaceChildAtIndex: (NSUInteger)index withNode: (NSXMLNode*)theNode
@@ -295,37 +257,22 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 
 - (void) setChildren: (NSArray*)children
 {
-  NSUInteger count = [self childCount];
-
-  while (count-- > 0)
-    {
-      [self removeChildAtIndex: count];
-    }
-
-  [self insertChildren: children atIndex: 0];
+  [self _setChildren: children];
 }
 
 - (void) setPublicID: (NSString*)publicID
 {
-  xmlDtd *theNode = internal->node.dtd;
-
-  theNode->ExternalID = XMLStringCopy(publicID); 
+  ASSIGNCOPY(internal->publicIdentifier, publicID);
 }
 
 - (void) setSystemID: (NSString*)systemID
 {
-  xmlDtd *theNode = internal->node.dtd;
-
-  theNode->SystemID = XMLStringCopy(systemID); 
+  ASSIGNCOPY(internal->systemIdentifier, systemID);
 }
 
 - (NSString*) systemID
 {
-  xmlDtd *theNode = internal->node.dtd;
-
-  return StringFromXMLStringPtr(theNode->SystemID); 
+  return internal->systemIdentifier;
 }
 
 @end
-
-#endif	/* HAVE_LIBXML */

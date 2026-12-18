@@ -21,20 +21,66 @@
    License along with this library; if not, write to the Free
    Software Foundation, Inc., 31 Milk Street #960789 Boston, MA 02196 USA.
 */
-
 #import "common.h"
-
-#if defined(HAVE_LIBXML)
 
 #define GSInternal	NSXMLDocumentInternal
 
 #import "NSXMLPrivate.h"
 #import "GSInternal.h"
-
 GS_PRIVATE_INTERNAL(NSXMLDocument)
 
-//#import <Foundation/NSXMLParser.h>
 #import "Foundation/NSError.h"
+#import "Foundation/FoundationErrors.h"
+#import "GNUstepBase/GSMime.h"
+
+@implementation NSXMLDocument (Private)
+
+- (BOOL) _acceptsChild: (NSXMLNode*)aNode
+{
+  switch ([aNode kind])
+    {
+      case NSXMLElementKind:
+	return [self rootElement] == nil;
+      case NSXMLCommentKind:
+      case NSXMLProcessingInstructionKind:
+	return YES;
+      default:
+	return NO;
+    }
+}
+
+- (void) _appendStringValueToString: (NSMutableString*)string
+{
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
+  NSXMLNode	*child;
+
+  while ((child = [e nextObject]) != nil)
+    {
+      [child _appendStringValueToString: string];
+    }
+}
+
+- (NSInteger) _standaloneValue
+{
+  return internal->standaloneValue;
+}
+
+- (NSString*) _versionString
+{
+  return internal->versionString;
+}
+
+- (void) _setVersionString: (NSString*)aString
+{
+  ASSIGNCOPY(internal->versionString, aString);
+}
+
+- (void) _setStandaloneValue: (NSInteger)value
+{
+  internal->standaloneValue = value;
+}
+
+@end
 
 @implementation	NSXMLDocument
 
@@ -48,16 +94,16 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
   if (GS_EXISTS_INTERNAL)
     {
       RELEASE(internal->MIMEType);
+      RELEASE(internal->charset);
+      RELEASE(internal->versionString);
+      RELEASE(internal->DTD);
     }
   DEALLOC
 }
 
 - (NSString*) characterEncoding
 {
-  if (internal->node.doc->encoding)
-    return StringFromXMLStringPtr(internal->node.doc->encoding);
-  else
-    return nil;
+  return internal->charset;
 }
 
 - (NSXMLDocumentContentKind) documentContentKind
@@ -67,8 +113,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSXMLDTD*) DTD
 {
-  xmlDtdPtr dtd = xmlGetIntSubset(internal->node.doc);
-  return (NSXMLDTD *)[NSXMLNode _objectForNode: (xmlNodePtr)dtd];
+  return internal->DTD;
 }
 
 - (void) _createInternal
@@ -89,6 +134,17 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
   NSXMLDocument	*doc;
 
   data = [NSData dataWithContentsOfURL: url];
+  if (data == nil)
+    {
+      DESTROY(self);
+      if (error != NULL)
+	{
+	  *error = [NSError errorWithDomain: NSCocoaErrorDomain
+				       code: NSFileReadUnknownError
+				   userInfo: nil];
+	}
+      return nil;
+    }
   doc = [self initWithData: data options: mask error: error];
   [doc setURI: [url absoluteString]];
   return doc;
@@ -98,7 +154,6 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
             options: (NSUInteger)mask
               error: (NSError**)error
 {
-  // Check for nil data and throw an exception 
   if (nil == data)
     {
       DESTROY(self);
@@ -113,52 +168,21 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 		  format: @"[NSXMLDocument-%@] non data argument",
 		   NSStringFromSelector(_cmd)];
     }
-
   if ((self = [self initWithKind: NSXMLDocumentKind options: 0]) != nil)
     {
-      char *url = NULL;
-      char *encoding = NULL; // "UTF8";
-      int xmlOptions = XML_PARSE_NOERROR;
-      xmlDocPtr doc = NULL;
-
-      if (!(mask & NSXMLNodePreserveWhitespace))
-        {
-          xmlOptions |= XML_PARSE_NOBLANKS;
-          //xmlKeepBlanksDefault(0);
-        }
-      if (mask & NSXMLNodeLoadExternalEntitiesNever)
-        {
-          xmlOptions |= XML_PARSE_NOENT;
-        }
-      if (!(mask & NSXMLNodeLoadExternalEntitiesAlways))
-        {
-          xmlOptions |= XML_PARSE_NONET;
-        }
-
-      doc = xmlReadMemory([data bytes], [data length], 
-                          url, encoding, xmlOptions);
-      if (doc == NULL)
+      if (NO == [GSXMLLibxml readData: data
+			      options: mask
+			 intoDocument: self
+				error: error])
 	{
-          DESTROY(self);
-	  if (error != NULL)
-            {
-              *error = [NSError errorWithDomain: @"NSXMLErrorDomain"
-                                           code: 0
-                                       userInfo: nil]; 
-            }
-          return nil;
+	  DESTROY(self);
+	  return nil;
 	}
-
-      // Free old node
-      xmlFreeDoc((xmlDocPtr)internal->node.doc);
-      [self _setNode: doc];
-
       if (mask & NSXMLDocumentValidate)
         {
           [self validateAndReturnError: error];
         }
     }
-
   return self;
 }
 
@@ -167,11 +191,15 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
   if (NSXMLDocumentKind == theKind)
     {
       self = [super initWithKind: theKind options: theOptions];
+      if (self != nil)
+	{
+	  internal->standaloneValue = -1;
+	}
     }
   else
     {
       RELEASE(self);
-      /* This cast is here to keep clang quite that expects an init* method to 
+      /* This cast is here to keep clang quite that expects an init* method to
        * return an object of the same class, which is not true here.
        */
       self = (NSXMLDocument*)[[NSXMLNode alloc] initWithKind: theKind
@@ -220,7 +248,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (BOOL) isStandalone
 {
-  return (internal->node.doc->standalone == 1);
+  return (internal->standaloneValue == 1);
 }
 
 - (NSString*) MIMEType
@@ -230,17 +258,22 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSXMLElement*) rootElement
 {
-  xmlNodePtr rootElem = xmlDocGetRootElement(internal->node.doc);
-  return (NSXMLElement *)[NSXMLNode _objectForNode: rootElem];
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
+  NSXMLNode	*child;
+
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == NSXMLElementKind)
+	{
+	  return (NSXMLElement*)child;
+	}
+    }
+  return nil;
 }
 
 - (void) setCharacterEncoding: (NSString*)encoding
 {
-  if (internal->node.doc->encoding != NULL)
-    {
-      xmlFree((xmlChar *)internal->node.doc->encoding);
-    }
-  internal->node.doc->encoding = XMLStringCopy(encoding);
+  ASSIGNCOPY(internal->charset, encoding);
 }
 
 - (void) setDocumentContentKind: (NSXMLDocumentContentKind)theContentKind
@@ -250,16 +283,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (void) setDTD: (NSXMLDTD*)documentTypeDeclaration
 {
-  NSXMLDTD *old;
-
-  NSAssert(documentTypeDeclaration != nil, NSInvalidArgumentException);
-
-  // detach the old DTD, this also removes the corresponding child
-  old = [self DTD];
-  [old detach];
-
-  internal->node.doc->intSubset = (xmlDtdPtr)[documentTypeDeclaration _node];
-  [self addChild: documentTypeDeclaration];
+  ASSIGN(internal->DTD, documentTypeDeclaration);
 }
 
 - (void) setMIMEType: (NSString*)theMIMEType
@@ -273,70 +297,42 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
     {
       return;
     }
+  if (root == [self rootElement])
+    {
+      return;
+    }
   if ([root parent] != nil)
     {
       [NSException raise: NSInternalInconsistencyException
-		  format: @"%@ cannot be used as root of %@", 
-		   root, 
+		  format: @"%@ cannot be used as root of %@",
+		   root,
 		   self];
     }
-
-  // remove all sub nodes
-  [self setChildren: nil];
-
-  // FIXME: Should we use addChild: here? 
-  xmlDocSetRootElement(internal->node.doc, [root _node]);
-  if (GSIVar(root, detached))
-    {
-      xmlFreeDoc(GSIVar(root, detached));
-      GSIVar(root, detached) = 0;
-    }
-
-  // Do our subNode housekeeping...
-  [self _addSubNode: root];
+  [[self rootElement] detach];
+  [self addChild: root];
 }
 
 - (void) setStandalone: (BOOL)standalone
 {
-  internal->node.doc->standalone = standalone;
+  internal->standaloneValue = standalone ? 1 : 0;
 }
 
 - (void) setURI: (NSString*)URI
 {
-  xmlDocPtr theNode = internal->node.doc;
-
-  if (theNode->URL != NULL)
-    {
-      xmlFree((xmlChar *)theNode->URL);
-    }
-  theNode->URL = XMLStringCopy(URI);
+  ASSIGNCOPY(internal->nodeURI, URI);
 }
 
 - (NSString*) URI
 {
-  xmlDocPtr theNode = internal->node.doc;
-
-  if (theNode->URL)
-    {
-      return StringFromXMLStringPtr(theNode->URL);
-    }
-  else
-    {
-      return nil;
-    }
+  return internal->nodeURI;
 }
 
 - (void) setVersion: (NSString*)version
 {
-  if ([version isEqualToString: @"1.0"] || [version isEqualToString: @"1.1"])
+  if (version == nil || [version isEqualToString: @"1.0"]
+    || [version isEqualToString: @"1.1"])
     {
-      xmlDocPtr theNode = internal->node.doc;
-  
-      if (theNode->version != NULL)
-        {
-          xmlFree((xmlChar *)theNode->version);
-        }
-      theNode->version = XMLStringCopy(version);
+      ASSIGNCOPY(internal->versionString, version);
     }
   else
     {
@@ -347,32 +343,26 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (NSString*) version
 {
-  xmlDocPtr theNode = internal->node.doc;
+  return internal->versionString;
+}
 
-  if (theNode->version)
-    return StringFromXMLStringPtr(theNode->version);
-  else
-    return @"1.0";
+- (NSString*) stringValue
+{
+  NSMutableString	*s = [NSMutableString string];
+
+  [self _appendStringValueToString: s];
+  return s;
 }
 
 - (void) insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index
 {
-  NSXMLNodeKind	theKind = [child kind];
-  NSUInteger childCount = [self childCount];
-
-  // Check to make sure this is a valid addition...
-  NSAssert(nil != child, NSInvalidArgumentException);
-  NSAssert(index <= childCount, NSInvalidArgumentException);
-  NSAssert(nil == [child parent], NSInvalidArgumentException);
-  NSAssert(NSXMLAttributeKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDTDKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDocumentKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLElementDeclarationKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLEntityDeclarationKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLInvalidKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLNamespaceKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLNotationDeclarationKind != theKind, NSInvalidArgumentException);
-
+  if ([child kind] == NSXMLElementKind && [self rootElement] != nil
+    && [child parent] == nil)
+    {
+      [NSException raise: NSInternalInconsistencyException
+		  format: @"[NSXMLDocument-%@] a document has one root element",
+	NSStringFromSelector(_cmd)];
+    }
   [self _insertChild: child atIndex: index];
 }
 
@@ -380,7 +370,7 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 {
   NSEnumerator	*enumerator = [children objectEnumerator];
   NSXMLNode	*child;
-  
+
   while ((child = [enumerator nextObject]) != nil)
     {
       [self insertChild: child atIndex: index++];
@@ -389,142 +379,124 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
 
 - (void) removeChildAtIndex: (NSUInteger)index
 {
-  NSXMLNode *child;
-
-  if (index >= [self childCount])
-    {
-      [NSException raise: NSRangeException
-                 format: @"index too large"];
-    }
-
-  child = [self childAtIndex: index];
-  [child detach];
+  [self _removeChildAtIndex: index];
 }
 
 - (void) setChildren: (NSArray*)children
 {
-  NSUInteger count = [self childCount];
-
-  while (count-- > 0)
-    {
-      [self removeChildAtIndex: count];
-    }
-
-  [self insertChildren: children atIndex: 0];
+  [self _setChildren: children];
 }
- 
+
 - (void) addChild: (NSXMLNode*)child
 {
   [self insertChild: child atIndex: [self childCount]];
 }
- 
+
 - (void) replaceChildAtIndex: (NSUInteger)index withNode: (NSXMLNode*)theNode
 {
+  NSXMLNode	*old = [self childAtIndex: index];
+
+  if (theNode == old)
+    {
+      return;
+    }
+  if ([theNode kind] == NSXMLElementKind && [old kind] == NSXMLElementKind)
+    {
+      RETAIN(old);
+      [self removeChildAtIndex: index];
+      NS_DURING
+	[self insertChild: theNode atIndex: index];
+      NS_HANDLER
+	[self _insertChild: old atIndex: index];
+	RELEASE(old);
+	[localException raise];
+      NS_ENDHANDLER
+      RELEASE(old);
+      return;
+    }
   [self insertChild: theNode atIndex: index];
   [self removeChildAtIndex: index + 1];
 }
 
 - (NSData*) XMLData
-{ 
-  return [self XMLDataWithOptions: NSXMLNodeOptionsNone]; 
+{
+  return [self XMLDataWithOptions: NSXMLNodeOptionsNone];
 }
 
 - (NSData *) XMLDataWithOptions: (NSUInteger)theOptions
 {
-  NSString *xmlString = [self XMLStringWithOptions: theOptions];
+  if (internal->contentKind == NSXMLDocumentTextKind)
+    {
+      NSStringEncoding	enc = 0;
 
-  return [xmlString dataUsingEncoding: NSUTF8StringEncoding
-                 allowLossyConversion: NO];
+      if (internal->charset != nil)
+	{
+	  enc = [GSMimeDocument encodingFromCharset: internal->charset];
+	}
+      return [[self stringValue] dataUsingEncoding:
+	(enc == 0) ? NSUTF8StringEncoding : enc];
+    }
+  return [GSXMLLibxml XMLDataForDocument: self options: theOptions];
+}
+
+- (NSString*) XMLStringWithOptions: (NSUInteger)theOptions
+{
+  if (internal->contentKind == NSXMLDocumentTextKind)
+    {
+      return [self stringValue];
+    }
+  return [super XMLStringWithOptions: theOptions];
 }
 
 - (id) objectByApplyingXSLT: (NSData*)xslt
                   arguments: (NSDictionary*)arguments
                       error: (NSError**)error
 {
-#ifdef HAVE_LIBXSLT
-  xmlChar **params = NULL;
-  xmlDocPtr stylesheetDoc = xmlReadMemory([xslt bytes], [xslt length],
-                                          NULL, NULL, XML_PARSE_NOERROR | XML_PARSE_NONET);
-  xsltStylesheetPtr stylesheet = xsltParseStylesheetDoc(stylesheetDoc);
-  xmlDocPtr resultDoc = NULL;
- 
-  // Iterate over the keys and put them into params...
-  if (arguments != nil)
-    {
-      NSEnumerator *en = [arguments keyEnumerator];
-      NSString *key = nil;
-      NSUInteger index = 0;
-      int count = [[arguments allKeys] count];
-
-      params = NSZoneCalloc([self zone], ((count + 1) * 2), sizeof(xmlChar *));
-      while ((key = [en nextObject]) != nil)
-	{
-	  params[index] = (xmlChar *)XMLSTRING(key);
-	  params[index + 1]
-            = (xmlChar *)XMLSTRING([arguments objectForKey: key]);
-	  index += 2;
-	}
-      params[index] = NULL;
-      params[index + 1] = NULL;
-    }
-
-  // Apply the stylesheet and get the result...
-  resultDoc = xsltApplyStylesheet(stylesheet, internal->node.doc,
-                                  (const char **)params);
-  
-  // Cleanup...  xsltParseStylesheetDoc() took ownership of stylesheetDoc, so
-  // xsltFreeStylesheet() frees it too; freeing it again here was a double free.
-  // xsltCleanupGlobals()/xmlCleanupParser() tear down process-global library
-  // state and must not be called from a library while documents are still live.
-  xsltFreeStylesheet(stylesheet);
-  NSZoneFree([self zone], params);
-
-  return [NSXMLNode _objectForNode: (xmlNodePtr)resultDoc];
-#else /* HAVE_LIBXSLT */ 
-  return nil;
-#endif /* HAVE_LIBXSLT */
+  return [GSXMLLibxml objectByApplyingXSLT: xslt
+				 arguments: arguments
+				toDocument: self
+				     error: error];
 }
 
 - (id) objectByApplyingXSLTString: (NSString*)xslt
                         arguments: (NSDictionary*)arguments
                             error: (NSError**)error
 {
-  NSData *data =  [xslt dataUsingEncoding: NSUTF8StringEncoding];
-  NSXMLDocument *result = [self objectByApplyingXSLT: data
-                                           arguments: arguments
-                                               error: error];
-  return result;
+  NSData	*data = [xslt dataUsingEncoding: NSUTF8StringEncoding];
+
+  return [self objectByApplyingXSLT: data
+			  arguments: arguments
+			      error: error];
 }
 
 - (id) objectByApplyingXSLTAtURL: (NSURL*)xsltURL
                        arguments: (NSDictionary*)arguments
                            error: (NSError**)error
 {
-  NSData *data = [NSData dataWithContentsOfURL: xsltURL];
-  NSXMLDocument *result = [self objectByApplyingXSLT: data
-                                           arguments: arguments
-                                               error: error];
-  return result;
+  NSData	*data = [NSData dataWithContentsOfURL: xsltURL];
+
+  return [self objectByApplyingXSLT: data
+			  arguments: arguments
+			      error: error];
 }
 
 - (BOOL) validateAndReturnError: (NSError**)error
 {
-  xmlValidCtxtPtr ctxt = xmlNewValidCtxt();
-  // FIXME: Should use xmlValidityErrorFunc and userData
-  // to get the error
-  BOOL result = (BOOL)(xmlValidateDocument(ctxt, internal->node.doc));
-  xmlFreeValidCtxt(ctxt);
-  return result;
+  return [GSXMLLibxml validateDocument: self error: error];
 }
 
 - (id) copyWithZone: (NSZone *)zone
 {
-  NSXMLDocument *c = (NSXMLDocument*)[super copyWithZone: zone];
+  NSXMLDocument	*c = (NSXMLDocument*)[super copyWithZone: zone];
+  NSXMLDTD	*dtd = [internal->DTD copyWithZone: zone];
 
   [c setMIMEType: [self MIMEType]];
-  // the intSubset is copied by libxml2
-  //[c setDTD: [self DTD]];
   [c setDocumentContentKind: [self documentContentKind]];
+  [c setCharacterEncoding: internal->charset];
+  [c _setVersionString: internal->versionString];
+  [c _setStandaloneValue: internal->standaloneValue];
+  [c setDTD: dtd];
+  RELEASE(dtd);
   return c;
 }
 
@@ -534,213 +506,11 @@ GS_PRIVATE_INTERNAL(NSXMLDocument)
     {
       return YES;
     }
-  // FIXME
+  if (NO == [other isKindOfClass: [NSXMLDocument class]])
+    {
+      return NO;
+    }
   return [[self rootElement] isEqual: [other rootElement]];
 }
+
 @end
-
-#else /* HAVE_LIBXML */
-
-#import "Foundation/NSXMLDocument.h"
-
-@implementation	NSXMLDocument
-
-+ (Class) replacementClassForClass: (Class)cls
-{
-  return cls;
-}
-
-- (NSString*) characterEncoding
-{
-  return [self notImplemented: _cmd];
-}
-
-- (NSXMLDocumentContentKind) documentContentKind
-{
-  return 0;
-}
-
-- (NSXMLDTD*) DTD
-{
-  return [self notImplemented: _cmd];
-}
-
-- (id) init
-{
-  return [super init];
-}
-
-- (id) initWithContentsOfURL: (NSURL*)url
-                     options: (NSUInteger)mask
-                       error: (NSError**)error
-{
-  return [self init];
-}
-
-- (id) initWithData: (NSData*)data
-            options: (NSUInteger)mask
-              error: (NSError**)error
-{
-  return [self init];
-}
-
-- (id) initWithKind: (NSXMLNodeKind)theKind options: (NSUInteger)theOptions
-{
-  return [self init];
-}
-
-- (id) initWithRootElement: (NSXMLElement*)element
-{
-  return [self init];
-}
-
-- (id) initWithXMLString: (NSString*)string
-                 options: (NSUInteger)mask
-                   error: (NSError**)error
-{
-  return [self init];
-}
-
-- (BOOL) isStandalone
-{
-  return NO;
-}
-
-- (NSString*) MIMEType
-{
-  return [self notImplemented: _cmd];
-}
-
-- (NSXMLElement*) rootElement
-{
-  return [self notImplemented: _cmd];
-}
-
-- (void) setCharacterEncoding: (NSString*)encoding
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setDocumentContentKind: (NSXMLDocumentContentKind)theContentKind
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setDTD: (NSXMLDTD*)documentTypeDeclaration
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setMIMEType: (NSString*)theMIMEType
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setRootElement: (NSXMLNode*)root
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setStandalone: (BOOL)standalone
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setURI: (NSString*)URI
-{
-  [self notImplemented: _cmd];
-}
-
-- (NSString*) URI
-{
-  return [self notImplemented: _cmd];
-}
-
-- (void) setVersion: (NSString*)version
-{
-  [self notImplemented: _cmd];
-}
-
-- (NSString*) version
-{
-  return [self notImplemented: _cmd];
-}
-
-- (void) insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) insertChildren: (NSArray*)children atIndex: (NSUInteger)index
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) removeChildAtIndex: (NSUInteger)index
-{
-  [self notImplemented: _cmd];
-}
-
-- (void) setChildren: (NSArray*)children
-{
-  [self notImplemented: _cmd];
-}
- 
-- (void) addChild: (NSXMLNode*)child
-{
-  [self notImplemented: _cmd];
-}
- 
-- (void) replaceChildAtIndex: (NSUInteger)index withNode: (NSXMLNode*)theNode
-{
-  [self notImplemented: _cmd];
-}
-
-- (NSData*) XMLData
-{ 
-  return [self notImplemented: _cmd];
-}
-
-- (NSData *) XMLDataWithOptions: (NSUInteger)theOptions
-{
-  return [self notImplemented: _cmd];
-}
-
-- (id) objectByApplyingXSLT: (NSData*)xslt
-                  arguments: (NSDictionary*)arguments
-                      error: (NSError**)error
-{
-  return [self notImplemented: _cmd];
-}
-
-- (id) objectByApplyingXSLTString: (NSString*)xslt
-                        arguments: (NSDictionary*)arguments
-                            error: (NSError**)error
-{
-  return [self notImplemented: _cmd];
-}
-
-- (id) objectByApplyingXSLTAtURL: (NSURL*)xsltURL
-                       arguments: (NSDictionary*)arguments
-                           error: (NSError**)error
-{
-  return [self notImplemented: _cmd];
-}
-
-- (BOOL) validateAndReturnError: (NSError**)error
-{
-  return NO;
-}
-
-- (id) copyWithZone: (NSZone *)zone
-{
-  return [self notImplemented: _cmd];
-}
-
-- (BOOL) isEqual: (id)other
-{
-  return NO;
-}
-@end
-
-#endif /* HAVE_LIBXML */

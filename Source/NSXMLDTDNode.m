@@ -23,13 +23,35 @@
 
 #import "common.h"
 
-#if defined(HAVE_LIBXML)
-
 #define GSInternal	NSXMLDTDNodeInternal
 
 #import	"NSXMLPrivate.h"
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLDTDNode)
+
+@implementation NSXMLDTDNode (Private)
+
+- (NSString*) _content
+{
+  return internal->content;
+}
+
+- (NSString*) _elementName
+{
+  return internal->elementName;
+}
+
+- (void) _setContent: (NSString*)aString
+{
+  ASSIGNCOPY(internal->content, aString);
+}
+
+- (void) _setElementName: (NSString*)aName
+{
+  ASSIGNCOPY(internal->elementName, aName);
+}
+
+@end
 
 @implementation NSXMLDTDNode
 
@@ -37,8 +59,26 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 {
   if (GS_EXISTS_INTERNAL)
     {
+      RELEASE(internal->publicIdentifier);
+      RELEASE(internal->systemIdentifier);
+      RELEASE(internal->notation);
+      RELEASE(internal->elementName);
+      RELEASE(internal->content);
     }
   DEALLOC
+}
+
+- (id) copyWithZone: (NSZone*)zone
+{
+  NSXMLDTDNode	*c = [super copyWithZone: zone];
+
+  [c setDTDKind: internal->DTDKind];
+  [c setPublicID: internal->publicIdentifier];
+  [c setSystemID: internal->systemIdentifier];
+  [c setNotationName: internal->notation];
+  [c _setElementName: internal->elementName];
+  [c _setContent: internal->content];
+  return c;
 }
 
 - (NSXMLDTDNodeKind) DTDKind
@@ -55,14 +95,15 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 {
   if (NSXMLEntityDeclarationKind == theKind
     || NSXMLElementDeclarationKind == theKind
-    || NSXMLNotationDeclarationKind == theKind)
+    || NSXMLNotationDeclarationKind == theKind
+    || NSXMLAttributeDeclarationKind == theKind)
     {
       self = [super initWithKind: theKind options: theOptions];
     }
   else
     {
       RELEASE(self);
-      /* This cast is here to keep clang quite that expects an init* method to 
+      /* This cast is here to keep clang quite that expects an init* method to
        * return an object of the same class, which is not true here.
        */
       self = (NSXMLDTDNode*)[[NSXMLNode alloc] initWithKind: theKind
@@ -73,41 +114,25 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 
 - (id) initWithXMLString: (NSString*)string
 {
-  NSError	*error;
-  NSXMLDocument *tempDoc;
+  NSXMLDTDNode	*node = [GSXMLLibxml DTDNodeWithXMLString: string];
 
-  tempDoc = 
-    [[NSXMLDocument alloc] initWithXMLString: string
-                                     options: 0
-                                       error: &error];
-  if (tempDoc)
-    {
-      RELEASE(self);
-      self = (NSXMLDTDNode*)RETAIN([tempDoc childAtIndex: 0]);
-      [self detach]; // detach from document.
-    }
-  RELEASE(tempDoc);
-
-  return self;
+  RELEASE(self);
+  return RETAIN(node);
 }
 
 - (BOOL) isExternal
 {
-  if ([self systemID])
-    {
-      return YES;
-    }
-  return NO;
+  return (internal->systemIdentifier != nil) ? YES : NO;
 }
 
 - (NSString*) notationName
 {
-  return StringFromXMLStringPtr(internal->node.entity->name);
+  return internal->notation;
 }
 
 - (NSString*) publicID
 {
- return StringFromXMLStringPtr(internal->node.entity->ExternalID);
+  return internal->publicIdentifier;
 }
 
 - (void) setDTDKind: (NSXMLDTDNodeKind)nodeKind
@@ -117,24 +142,22 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 
 - (void) setNotationName: (NSString*)notationName
 {
-  internal->node.entity->name = XMLStringCopy(notationName);
+  ASSIGNCOPY(internal->notation, notationName);
 }
 
 - (void) setPublicID: (NSString*)publicID
 {
-  internal->node.entity->ExternalID = XMLStringCopy(publicID);
+  ASSIGNCOPY(internal->publicIdentifier, publicID);
 }
 
 - (void) setSystemID: (NSString*)systemID
 {
-  internal->node.entity->SystemID = XMLStringCopy(systemID);
+  ASSIGNCOPY(internal->systemIdentifier, systemID);
 }
 
 - (NSString*) systemID
 {
-  return StringFromXMLStringPtr(internal->node.entity->SystemID);
+  return internal->systemIdentifier;
 }
 
 @end
-
-#endif	/* HAVE_LIBXML */

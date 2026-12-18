@@ -76,10 +76,8 @@ int main()
   [node setObjectValue: number];
   PASS_EQUAL([node objectValue], number,
     "setting object value on invalid node works");
-  testHopeful = YES;
-  PASS_EQUAL([node stringValue], @"1,2E1",
+  PASS_EQUAL([node stringValue], @"1.2E1",
     "setting object value on invalid node sets string value");
-  testHopeful = NO;
   [node setObjectValue: nil];
   
   [node setStringValue: @"aString"];

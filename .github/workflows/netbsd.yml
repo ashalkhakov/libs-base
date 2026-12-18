@@ -55,7 +55,7 @@ jobs:
           # devel/gnustep-base.
           prepare: |
             set -e
-            /usr/sbin/pkg_add \
+            /usr/sbin/pkg_add -u \
               bash \
               clang \
               cmake \

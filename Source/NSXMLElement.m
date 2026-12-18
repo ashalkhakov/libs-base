@@ -21,9 +21,8 @@
    Software Foundation, Inc., 31 Milk Street #960789 Boston, MA 02196 USA.
 */
 
-#import "common.h"
 
-#if defined(HAVE_LIBXML)
+#import "common.h"
 
 #define GSInternal	NSXMLElementInternal
 
@@ -31,48 +30,188 @@
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLElement)
 
-/* The placeholder for prefix declared at node or an ancestor: a namespace
- * with that prefix and no href, which xmlSearchNs() passes over.
- */
-static xmlNsPtr
-searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
-{
-  for (; node != NULL && node->type == XML_ELEMENT_NODE; node = node->parent)
-    {
-      xmlNsPtr	cur;
+static NSString	*XMLNamespaceURI = @"http://www.w3.org/XML/1998/namespace";
 
-      for (cur = node->nsDef; cur != NULL; cur = cur->next)
+@implementation NSXMLElement (Private)
+
+- (BOOL) _acceptsChild: (NSXMLNode*)aNode
+{
+  switch ([aNode kind])
+    {
+      case NSXMLElementKind:
+      case NSXMLTextKind:
+      case NSXMLCommentKind:
+      case NSXMLProcessingInstructionKind:
+	return YES;
+      default:
+	return NO;
+    }
+}
+
+- (void) _appendAttribute: (NSXMLNode*)attribute
+{
+  if (internal->attributeNodes == nil)
+    {
+      internal->attributeNodes = [NSMutableArray new];
+    }
+  [internal->attributeNodes addObject: attribute];
+  [attribute _setParent: self];
+}
+
+- (void) _appendNamespace: (NSXMLNode*)aNamespace
+{
+  if (internal->namespaceNodes == nil)
+    {
+      internal->namespaceNodes = [NSMutableArray new];
+    }
+  [internal->namespaceNodes addObject: aNamespace];
+  [aNamespace _setParent: self];
+}
+
+- (void) _appendStringValueToString: (NSMutableString*)string
+{
+  NSEnumerator	*e = [internal->childNodes objectEnumerator];
+  NSXMLNode	*child;
+
+  while ((child = [e nextObject]) != nil)
+    {
+      [child _appendStringValueToString: string];
+    }
+}
+
+- (void) _detachChild: (NSXMLNode*)child
+{
+  NSMutableArray	*list = nil;
+  NSUInteger		index;
+
+  if ([child kind] == NSXMLAttributeKind)
+    {
+      list = internal->attributeNodes;
+    }
+  else if ([child kind] == NSXMLNamespaceKind)
+    {
+      list = internal->namespaceNodes;
+    }
+  if (list == nil)
+    {
+      [super _detachChild: child];
+      return;
+    }
+  index = [list indexOfObjectIdenticalTo: child];
+  if (index != NSNotFound)
+    {
+      AUTORELEASE(RETAIN(child));
+      [child _setParent: nil];
+      [list removeObjectAtIndex: index];
+    }
+}
+
+- (void) _keepURIs
+{
+  NSEnumerator	*e;
+  NSXMLNode	*child;
+
+  if (NO == internal->hasURI)
+    {
+      NSString	*uri = [self URI];
+
+      if (uri != nil)
 	{
-	  if (NULL == cur->href && xmlStrEqual(cur->prefix, prefix))
-	    {
-	      return cur;
-	    }
+	  internal->hasURI = YES;
+	  ASSIGNCOPY(internal->nodeURI, uri);
 	}
     }
-  return NULL;
+  e = [internal->childNodes objectEnumerator];
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == NSXMLElementKind)
+	{
+	  [(NSXMLElement*)child _keepURIs];
+	}
+    }
 }
+
+- (void) _setParent: (NSXMLNode*)aNode
+{
+  NSString	*prefix = [self prefix];
+
+  if (aNode == nil && [self parent] != nil)
+    {
+      [self _keepURIs];
+    }
+  [super _setParent: aNode];
+  if (aNode != nil && NO == internal->hasURI
+    && [aNode kind] == NSXMLElementKind
+    && nil == [self namespaceForPrefix: prefix])
+    {
+      NSString	*uri = nil;
+
+      if ([[aNode prefix] isEqualToString: prefix])
+	{
+	  uri = [aNode URI];
+	}
+      if (uri == nil)
+	{
+	  uri = [(NSXMLElement*)aNode _URIForPrefix: prefix];
+	}
+      if (uri != nil)
+	{
+	  internal->hasURI = YES;
+	  ASSIGNCOPY(internal->nodeURI, uri);
+	}
+    }
+}
+
+- (NSString*) _URIForPrefix: (NSString*)prefix
+{
+  NSXMLNode	*node;
+
+  if (prefix == nil)
+    {
+      prefix = @"";
+    }
+  if ([prefix isEqualToString: @"xml"])
+    {
+      return XMLNamespaceURI;
+    }
+  for (node = self; [node kind] == NSXMLElementKind; node = [node parent])
+    {
+      NSXMLNode	*ns = [(NSXMLElement*)node namespaceForPrefix: prefix];
+
+      if (ns != nil)
+	{
+	  NSString	*uri = [ns stringValue];
+
+	  return ([uri length] == 0) ? nil : uri;
+	}
+    }
+  return nil;
+}
+
+@end
 
 @implementation NSXMLElement
 
 - (void) dealloc
 {
-  if (GS_EXISTS_INTERNAL && internal != nil)
+  if (GS_EXISTS_INTERNAL)
     {
-      /*
-      NSArray *subNodes = [internal->subNodes copy];
-      NSEnumerator *enumerator = [subNodes objectEnumerator];
-      NSXMLNode *subNode;
+      NSEnumerator	*e;
+      NSXMLNode		*node;
 
-      while ((subNode = [enumerator nextObject]) != nil)
-        {
-          if ([subNode kind] == NSXMLNamespaceKind)
-            {
-              [self removeNamespaceForPrefix: [subNode name]];
-            }
-        }
-      */
+      e = [internal->attributeNodes objectEnumerator];
+      while ((node = [e nextObject]) != nil)
+	{
+	  [node _setParent: nil];
+	}
+      e = [internal->namespaceNodes objectEnumerator];
+      while ((node = [e nextObject]) != nil)
+	{
+	  [node _setParent: nil];
+	}
+      DESTROY(internal->attributeNodes);
+      DESTROY(internal->namespaceNodes);
     }
-
   DEALLOC
 }
 
@@ -95,7 +234,7 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
   else
     {
       RELEASE(self);
-      /* This cast is here to keep clang quite that expects an init* method to 
+      /* This cast is here to keep clang quite that expects an init* method to
        * return an object of the same class, which is not true here.
        */
       return (NSXMLElement*)[[NSXMLNode alloc] initWithKind: theKind
@@ -113,7 +252,6 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
   if ((self = [self initWithKind: NSXMLElementKind]) != nil)
     {
       [self setName: name];
-      // Without this check this could unset a namespace set via the name
       if (URI != nil)
         {
           [self setURI: URI];
@@ -136,7 +274,7 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
   return self;
 }
 
-- (id) initWithXMLString: (NSString*)string 
+- (id) initWithXMLString: (NSString*)string
 		   error: (NSError**)error
 {
   NSXMLDocument	*tempDoc;
@@ -144,328 +282,234 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
   tempDoc = [[NSXMLDocument alloc] initWithXMLString: string
 					     options: 0
 					       error: error];
-  if (tempDoc)
+  RELEASE(self);
+  self = nil;
+  if (tempDoc != nil)
     {
-      RELEASE(self);
       self = RETAIN([tempDoc rootElement]);
-      [self detach]; // detach from document.
+      [self detach];
       RELEASE(tempDoc);
     }
-
   return self;
+}
+
+- (id) copyWithZone: (NSZone*)zone
+{
+  NSXMLElement	*c = [super copyWithZone: zone];
+  NSEnumerator	*e;
+  NSXMLNode	*node;
+
+  e = [internal->namespaceNodes objectEnumerator];
+  while ((node = [e nextObject]) != nil)
+    {
+      node = [node copyWithZone: zone];
+      [c _appendNamespace: node];
+      RELEASE(node);
+    }
+  e = [internal->attributeNodes objectEnumerator];
+  while ((node = [e nextObject]) != nil)
+    {
+      node = [node copyWithZone: zone];
+      [c _appendAttribute: node];
+      RELEASE(node);
+    }
+  return c;
+}
+
+- (BOOL) isEqual: (id)other
+{
+  NSArray	*mine;
+  NSEnumerator	*e;
+  NSXMLNode	*attribute;
+
+  if (NO == [super isEqual: other])
+    {
+      return NO;
+    }
+  if (other == self)
+    {
+      return YES;
+    }
+  mine = [self attributes];
+  if ([mine count] != [[other attributes] count])
+    {
+      return NO;
+    }
+  e = [mine objectEnumerator];
+  while ((attribute = [e nextObject]) != nil)
+    {
+      NSXMLNode	*theirs;
+
+      theirs = [(NSXMLElement*)other attributeForName: [attribute name]];
+      if (theirs == nil
+	|| NO == [[attribute stringValue] isEqual: [theirs stringValue]])
+	{
+	  return NO;
+	}
+    }
+  return YES;
 }
 
 - (id) objectValue
 {
-  if (internal->objectValue == nil)
+  return [self stringValue];
+}
+
+- (void) setObjectValue: (id)value
+{
+  NSXMLNode	*t;
+
+  [self setChildren: nil];
+  if (value != nil)
     {
-      return @"";
+      t = [[NSXMLNode alloc] initWithKind: NSXMLTextKind];
+      [t setObjectValue: value];
+      [self addChild: t];
+      RELEASE(t);
     }
-  return internal->objectValue;
+}
+
+- (NSString*) stringValue
+{
+  NSMutableString	*s = [NSMutableString string];
+
+  [self _appendStringValueToString: s];
+  return s;
+}
+
+- (void) setStringValue: (NSString*)string resolvingEntities: (BOOL)resolve
+{
+  NSXMLNode	*t;
+
+  [self setChildren: nil];
+  if (string != nil)
+    {
+      t = [[NSXMLNode alloc] initWithKind: NSXMLTextKind];
+      [t setStringValue: string resolvingEntities: resolve];
+      [self addChild: t];
+      RELEASE(t);
+    }
+}
+
+- (NSString*) URI
+{
+  if (internal->hasURI)
+    {
+      return internal->nodeURI;
+    }
+  return [self _URIForPrefix: [self prefix]];
 }
 
 - (NSArray*) elementsForName: (NSString*)name
 {
-  NSString *prefix = [[self class] prefixForName: name];
+  NSMutableArray	*results = [NSMutableArray array];
+  NSEnumerator		*e = [internal->childNodes objectEnumerator];
+  NSXMLNode		*child;
+  NSString		*prefix = [[self class] prefixForName: name];
 
-  if ((nil != prefix) && [prefix length] > 0)
+  if ([prefix length] > 0)
     {
-      NSXMLNode *ns = [self namespaceForPrefix: prefix];
+      NSString	*uri = [self _URIForPrefix: prefix];
 
-      if (nil != ns)
-        {
-          NSString *localName = [[self class] localNameForName: name];
-
-          // Namespace nodes have the URI as their stringValue
-          return [self elementsForLocalName: localName URI: [ns stringValue]];
-        }
+      if (uri != nil)
+	{
+	  return [self elementsForLocalName: [[self class] localNameForName: name]
+					URI: uri];
+	}
     }
-
+  else
     {
-      NSMutableArray *results = [NSMutableArray arrayWithCapacity: 10];
-      xmlNodePtr cur = NULL;
-      const xmlChar *xmlName = XMLSTRING(name);
-      xmlNsPtr defaultNS = NULL;
-      xmlNsPtr ns;
-
-      /* Find the default namespace (empty or NULL prefix)
-       * of this parent element
-       */
-      for (ns = internal->node.node->nsDef; ns != NULL; ns = ns->next)
-        {
-          if (ns->prefix == NULL
-	    || xmlStrcmp(ns->prefix, (const xmlChar*)"") == 0)
-            {
-              defaultNS = ns;
-              break;
-            }
-        }
-
-      for (cur = internal->node.node->children; cur != NULL; cur = cur->next)
-        {
-          if (cur->type == XML_ELEMENT_NODE)
-            {
-              if (xmlStrcmp(xmlName, cur->name) == 0)
-                {
-                  // Match elements with no namespace
-                  if (cur->ns == NULL)
-                    {
-                      NSXMLNode *theNode = [NSXMLNode _objectForNode: cur];
-                      [results addObject: theNode];
-                    }
-                  // Match elements in the default namespace if one exists
-                  else if (defaultNS != NULL && cur->ns->href != NULL
-		    && xmlStrcmp(cur->ns->href, defaultNS->href) == 0)
-                    {
-                      NSXMLNode *theNode = [NSXMLNode _objectForNode: cur];
-                      [results addObject: theNode];
-                    }
-                }
-            }
-        }
-
-      return results;
+      return [self elementsForLocalName: name
+				    URI: [self _URIForPrefix: @""]];
     }
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == NSXMLElementKind
+	&& [[child name] isEqualToString: name])
+	{
+	  [results addObject: child];
+	}
+    }
+  return results;
 }
 
 - (NSArray*) elementsForLocalName: (NSString*)localName URI: (NSString*)URI
 {
-  NSMutableArray *results = [NSMutableArray arrayWithCapacity: 10];
-  xmlNodePtr	cur = NULL;
-  const xmlChar *href = XMLSTRING(URI);
-  const xmlChar *xmlName = XMLSTRING(localName);
-  xmlNsPtr	parentNS;
+  NSMutableArray	*results = [NSMutableArray array];
+  NSEnumerator		*e = [internal->childNodes objectEnumerator];
+  NSXMLNode		*child;
 
-  parentNS = xmlSearchNsByHref(
-    internal->node.node->doc, internal->node.node, href);
-  for (cur = internal->node.node->children; cur != NULL; cur = cur->next)
+  if ([URI length] == 0)
     {
-      if (cur->type == XML_ELEMENT_NODE)
-        {
-          if (xmlStrcmp(xmlName, cur->name) == 0)
-            {
-              xmlNsPtr childNS = parentNS;
-
-              if (cur->nsDef != NULL)
-                {
-                  childNS = xmlSearchNsByHref(
-		    internal->node.node->doc, cur, href);
-                }
-
-              
-              if (((childNS != NULL)
-		&& ((cur->ns == childNS)
-		  || ((cur->ns == NULL)
-		    && (childNS->prefix == NULL
-                      || xmlStrcmp(childNS->prefix, (const xmlChar*)"") == 0))))
-		|| ((cur->ns != NULL) && (xmlStrcmp(cur->ns->href, href) == 0)))
-                {
-                  NSXMLNode *theNode = [NSXMLNode _objectForNode: cur];
-                  [results addObject: theNode];
-                }
-            }
-        }
+      URI = nil;
     }
-  
+  while ((child = [e nextObject]) != nil)
+    {
+      if ([child kind] == NSXMLElementKind
+	&& [[child localName] isEqualToString: localName])
+	{
+	  NSString	*uri = [child URI];
+
+	  if ([uri length] == 0)
+	    {
+	      uri = nil;
+	    }
+	  if (uri == URI || [uri isEqualToString: URI])
+	    {
+	      [results addObject: child];
+	    }
+	}
+    }
   return results;
 }
 
 - (void) addAttribute: (NSXMLNode*)attribute
 {
-  xmlNodePtr	theNode = internal->node.node;
-  xmlAttrPtr	attr = (xmlAttrPtr)[attribute _node];
-  xmlAttrPtr	oldAttr;
-  xmlDocPtr	own = NULL;
-  NSString	*aName;
+  NSXMLNode	*old;
 
+  if ([attribute kind] != NSXMLAttributeKind)
+    {
+      [NSException raise: NSInternalInconsistencyException
+		  format: @"[%@-%@] not an attribute",
+	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
+    }
   if (nil != [attribute parent])
     {
       [NSException raise: NSInternalInconsistencyException
 		  format: @"Tried to add attribute to multiple parents."];
     }
-
-  aName = [attribute name];
-
-  if ([aName hasPrefix: @"xmlns:"] && [aName length] > 6)
+  old = [self attributeForName: [attribute name]];
+  if (old != nil)
     {
-      NSXMLNode *ns;
+      NSUInteger	index;
 
-      ns = [NSXMLNode namespaceWithName: [aName substringFromIndex: 6]
-			    stringValue: [attribute stringValue]];
-      [self addNamespace: ns];
-      return;
-    }
-
-  if (attr->ns != NULL)
-    {
-      xmlNsPtr	ns = attr->ns;
-      xmlDocPtr	tmp = attr->doc;
-      BOOL 	resolved = NO;
-    
-      if (ns->href == NULL)
-        {
-          xmlNsPtr newNs = xmlSearchNs(theNode->doc, theNode, ns->prefix);
-          
-          if (NULL == newNs)
-            {
-              newNs = searchPlaceholderNs(theNode, ns->prefix);
-            }
-          if (newNs != NULL)
-            {
-              ns = newNs;
-              attr->ns = ns;
-              resolved = YES;
-            }
-        }
-      else //if (ns->prefix == NULL)
-        {
-          xmlNsPtr newNs = xmlSearchNsByHref(theNode->doc, theNode, ns->href);
-          
-          if (newNs != NULL)
-            {
-              ns = newNs;
-              attr->ns = ns;
-              resolved = YES;
-            }
-        }
-      
-      if (!resolved && (tmp != NULL))
-        {
-          xmlNsPtr cur = tmp->oldNs;
-          xmlNsPtr last = NULL;
-          xmlNsPtr oldNs1;
-
-          // Need to transfer the namespace to the new tree
-          // Unlink in old
-          while (cur)
-            {
-              if (cur == ns)
-                {
-                  if (last == NULL)
-                    {
-                      tmp->oldNs = NULL;
-                    }
-                  else
-                    {
-                      last->next = cur->next;
-                    }
-                  cur->next = NULL;
-                  break;
-                }
-              last = cur;
-              cur = cur->next;
-            }
-
-          // Insert in new
-          ensure_oldNs(theNode);
-          oldNs1 = theNode->doc->oldNs;
-          while (oldNs1)
-            {
-              if (oldNs1->next == NULL)
-                {
-                  oldNs1->next = cur;
-                  break;
-                }
-              oldNs1 = oldNs1->next;
-            }
-        }
-
-#if LIBXML_VERSION >= 20620
-      /* Adoption finds a namespace by its href, so it would declare a
-       * placeholder that is already in scope again, under a made-up
-       * prefix.  Such a one is kept out of the adoption.
-       */
-      if (resolved && NULL == ns->href)
-        {
-          attr->ns = NULL;
-        }
-      if (xmlDOMWrapAdoptNode(NULL, attr->doc, (xmlNodePtr)attr,
-        theNode->doc, theNode, 0) != 0)
-        {
-          /* The failed adoption set attr->doc but left the value nodes.  */
-          attr->doc = tmp;
-          xmlSetTreeDoc((xmlNodePtr)attr, theNode->doc);
-        }
-      if (resolved && NULL == ns->href)
-        {
-          attr->ns = ns;
-        }
-#else
-      xmlSetTreeDoc((xmlNodePtr)attr, theNode->doc);
-#endif
-      if (tmp == GSIVar(attribute, detached))
-        {
-          GSIVar(attribute, detached) = 0;
-        }
-      xmlFreeDoc(tmp);
-
-      oldAttr = xmlHasNsProp(theNode, attr->name, ns->href);
-    }
-  else
-    {
-      if (attr->doc != NULL && attr->doc == GSIVar(attribute, detached))
-        {
-          own = attr->doc;
-        }
-      oldAttr = xmlHasProp(theNode, attr->name);
-    }
-
-  if (NULL != oldAttr)
-    {
-      /*
-       * As per Cocoa documentation, we only add the attribute if it's not
-       * already set. xmlHasProp() also looks at the DTD for default attributes
-       * and we need  to make sure that we only bail out here on #FIXED
-       * attributes.
-       */
-
-      // Do not replace plain attributes.
-      if (XML_ATTRIBUTE_NODE == oldAttr->type)
+      if ([[old stringValue] isEqualToString: [attribute stringValue]])
 	{
 	  return;
 	}
-      else if (XML_ATTRIBUTE_DECL == oldAttr->type)
-	{
-	  // If the attribute is from a DTD, do not replace it if it's #FIXED
-	  xmlAttributePtr attrDecl = (xmlAttributePtr)oldAttr;
-	  if (XML_ATTRIBUTE_FIXED == attrDecl->def)
-	    {
-	      return;
-	    }
-	}
+      index = [internal->attributeNodes indexOfObjectIdenticalTo: old];
+      [old detach];
+      [internal->attributeNodes insertObject: attribute atIndex: index];
+      [attribute _setParent: self];
+      return;
     }
-  xmlAddChild(theNode, (xmlNodePtr)attr);
-  if (own != NULL && own != attr->doc)
-    {
-      GSIVar(attribute, detached) = 0;
-      xmlFreeDoc(own);
-    }
-  [self _addSubNode: attribute];
+  [self _appendAttribute: attribute];
 }
 
 - (void) removeAttributeForName: (NSString*)name
 {
-  NSXMLNode *attrNode = [self attributeForName: name];
-
-  [attrNode detach];
+  [[self attributeForName: name] detach];
 }
 
 - (void) setAttributes: (NSArray*)attributes
 {
   NSEnumerator	*enumerator = [attributes objectEnumerator];
-  NSArray	*currentAttributes = [self attributes]; 
   NSXMLNode	*attribute;
-  int 		index;
 
-  // Remove all previous attributes
-  for (index = [currentAttributes count]-1; index >= 0; index--)
+  while ([internal->attributeNodes count] > 0)
     {
-      NSXMLNode	*attrNode = [currentAttributes objectAtIndex: index];
-      NSString	*name = [attrNode name];
-
-      [self removeAttributeForName: name];
+      [[internal->attributeNodes lastObject] detach];
     }
-
   while ((attribute = [enumerator nextObject]) != nil)
     {
       [self addAttribute: attribute];
@@ -481,18 +525,11 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
 {
   NSEnumerator	*en = [attributes keyEnumerator];
   NSString	*key;
-  NSArray	*currentAttributes = [self attributes]; 
-  int 		index;
 
-  // Remove all previous attributes
-  for (index = [currentAttributes count]-1; index >= 0; index--)
+  while ([internal->attributeNodes count] > 0)
     {
-      NSXMLNode	*attrNode = [currentAttributes objectAtIndex: index];
-      NSString	*name = [attrNode name];
-
-      [self removeAttributeForName: name];
+      [[internal->attributeNodes lastObject] detach];
     }
-
   while ((key = [en nextObject]) != nil)
     {
       id	value = [attributes objectForKey: key];
@@ -500,372 +537,205 @@ searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
 	? (NSString*)value : [value stringValue];
       NSXMLNode	*attribute = [NSXMLNode attributeWithName: key
 					      stringValue: val];
+
       [self addAttribute: attribute];
     }
 }
 
 - (NSArray*) attributes
 {
-  NSMutableArray	*attributes = [NSMutableArray array];
-  xmlNodePtr 		theNode = internal->node.node;
-  xmlAttrPtr 		attributeNode = theNode->properties;
-
-  while (attributeNode)
+  if (internal->attributeNodes == nil)
     {
-      NSXMLNode *attribute;
-
-      attribute = [NSXMLNode _objectForNode: (xmlNodePtr)attributeNode];
-      [attributes addObject: attribute];
-      attributeNode = attributeNode->next;
+      return nil;
     }
-  return attributes;
+  return AUTORELEASE([internal->attributeNodes copy]);
 }
 
 - (NSXMLNode*) attributeForName: (NSString*)name
 {
-  NSString *prefix = [[self class] prefixForName: name];
+  NSEnumerator	*e = [internal->attributeNodes objectEnumerator];
+  NSXMLNode	*attribute;
+  NSString	*prefix;
 
-  if ((nil != prefix) && [prefix length] > 0)
+  while ((attribute = [e nextObject]) != nil)
     {
-      NSXMLNode *ns = [self namespaceForPrefix: prefix];
-      NSString *localName = [[self class] localNameForName: name];
-      xmlAttrPtr attribute;
-
-      if (nil != ns)
-        {
-          // Namespace nodes have the URI as their stringValue
-          return [self attributeForLocalName: localName URI: [ns stringValue]];
-        }
-      /* Out of a tree, its namespace may be declared nowhere in scope. */
-      for (attribute = internal->node.node->properties; attribute != NULL;
-        attribute = attribute->next)
-        {
-          if (attribute->ns != NULL
-            && xmlStrEqual(attribute->ns->prefix, XMLSTRING(prefix))
-            && xmlStrEqual(attribute->name, XMLSTRING(localName)))
-            {
-              return [NSXMLNode _objectForNode: (xmlNodePtr)attribute];
-            }
-        }
+      if ([[attribute name] isEqualToString: name])
+	{
+	  return attribute;
+	}
     }
+  prefix = [[self class] prefixForName: name];
+  if ([prefix length] > 0)
+    {
+      NSString	*uri = [self _URIForPrefix: prefix];
 
-  {
-    NSXMLNode *result = nil;
-    xmlNodePtr theNode = internal->node.node;
-    xmlAttrPtr attributeNode = xmlHasProp(theNode, XMLSTRING(name));
-    
-    if (NULL != attributeNode)
-      {
-        result = [NSXMLNode _objectForNode: (xmlNodePtr)attributeNode];
-      }
-    
-    return result;
-  }
+      if (uri != nil)
+	{
+	  return [self attributeForLocalName: [[self class] localNameForName: name]
+					 URI: uri];
+	}
+    }
+  return nil;
 }
 
 - (NSXMLNode*) attributeForLocalName: (NSString*)localName
                                  URI: (NSString*)URI
 {
-  NSXMLNode *result = nil;
-  xmlNodePtr theNode = internal->node.node;
-  xmlAttrPtr attributeNode = xmlHasNsProp(theNode, XMLSTRING(localName),
-                                          XMLSTRING(URI));
-  
-  if (NULL != attributeNode)
+  NSEnumerator	*e = [internal->attributeNodes objectEnumerator];
+  NSXMLNode	*attribute;
+
+  if ([URI length] == 0)
     {
-      result = [NSXMLNode _objectForNode: (xmlNodePtr)attributeNode];
+      URI = nil;
     }
-    
-  return result;
+  while ((attribute = [e nextObject]) != nil)
+    {
+      if ([[attribute localName] isEqualToString: localName])
+	{
+	  NSString	*uri = [attribute URI];
+
+	  if ([uri length] == 0)
+	    {
+	      uri = nil;
+	    }
+	  if (uri == URI || [uri isEqualToString: URI])
+	    {
+	      return attribute;
+	    }
+	}
+    }
+  return nil;
 }
 
 - (void) addNamespace: (NSXMLNode*)aNamespace
 {
-  xmlNsPtr		ns = xmlCopyNamespace((xmlNsPtr)[aNamespace _node]);
-  xmlNodePtr 		theNode = internal->node.node;
-  const xmlChar 	*prefix = ns->prefix;
+  NSXMLNode	*old;
 
-  if (theNode->nsDef == NULL)
+  if ([aNamespace kind] != NSXMLNamespaceKind)
     {
-      theNode->nsDef = ns;
+      [NSException raise: NSInternalInconsistencyException
+		  format: @"[%@-%@] not a namespace",
+	NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
     }
-  else
+  if (nil != [aNamespace parent])
     {
-      xmlNsPtr cur = theNode->nsDef;
-      xmlNsPtr last = NULL;
-      
-      while (cur != NULL)
-        {
-          if (xmlStrEqual(prefix, cur->prefix))
-            {
-              break;
-            }
-          if (cur->next == NULL)
-            {
-              cur->next = ns;
-              return;
-            }
-          last = cur;
-	  cur = cur->next;
+      [NSException raise: NSInternalInconsistencyException
+		  format: @"Tried to add namespace to multiple parents."];
+    }
+  old = [self namespaceForPrefix: [aNamespace name]];
+  if (old != nil)
+    {
+      NSUInteger	index;
+
+      if ([[old stringValue] isEqualToString: [aNamespace stringValue]])
+	{
+	  return;
 	}
-
-      // Found the same prefix
-      if (cur->href == NULL)
-        {
-          // This was a fake namespace we added
-          if (theNode->ns == cur)
-            {
-              theNode->ns = ns;
-            }
-          if (last == NULL)
-            {
-              theNode->nsDef = ns;
-            }
-          else
-            {
-              last->next = ns;
-            }
-          ns->next = cur->next;
-          cur->next = NULL;
-        }
-      else
-        {
-          xmlFreeNs(ns);
-          ns = cur;
-          prefix = ns->prefix;
-        }
+      index = [internal->namespaceNodes indexOfObjectIdenticalTo: old];
+      [old detach];
+      [internal->namespaceNodes insertObject: aNamespace atIndex: index];
+      [aNamespace _setParent: self];
+      return;
     }
-
-  // Are we setting a default namespace?
-  if ((theNode->ns == NULL)
-    && (prefix == NULL || xmlStrcmp(prefix, (const xmlChar*)"") == 0))
-    {
-      theNode->ns = ns;
-    }
-
-  // Need to replace fake namespaces in subnodes
-  cleanup_namespaces(theNode, ns);
-}
-
-/* The declaration in scope above node, else a placeholder in the document. */
-static xmlNsPtr
-replacement_ns(xmlNodePtr node, xmlNsPtr ns)
-{
-  xmlNsPtr      found;
-
-  found = xmlSearchNs(node->doc, node->parent, ns->prefix);
-  if (found != NULL && xmlStrEqual(found->href, ns->href))
-    {
-      return found;
-    }
-  if (node->doc == NULL || xmlSearchNs(node->doc, node, (const xmlChar *)"xml") == NULL)
-    {
-      return NULL;
-    }
-  for (found = node->doc->oldNs; found != NULL; found = found->next)
-    {
-      if (xmlStrEqual(found->prefix, ns->prefix) && xmlStrEqual(found->href, ns->href))
-        {
-          return found;
-        }
-    }
-  found = xmlNewNs(NULL, ns->href, ns->prefix);
-  found->next = node->doc->oldNs->next;
-  node->doc->oldNs->next = found;
-  return found;
-}
-
-/* Point the tree's users of one namespace at another. */
-static void
-rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
-{
-  if ((node->type == XML_ELEMENT_NODE || node->type == XML_ATTRIBUTE_NODE) && node->ns == from)
-    {
-      node->ns = to;
-    }
-  if (node->type == XML_ELEMENT_NODE)
-    {
-      xmlNodePtr        child;
-
-      for (child = (xmlNodePtr)node->properties; child != NULL; child = child->next)
-        {
-          rebind_ns(child, from, to);
-        }
-      for (child = node->children; child != NULL; child = child->next)
-        {
-          rebind_ns(child, from, to);
-        }
-    }
+  [self _appendNamespace: aNamespace];
 }
 
 - (void) removeNamespaceForPrefix: (NSString*)name
 {
-  xmlNodePtr theNode = internal->node.node;
-
-  if (theNode->nsDef != NULL)
-    {
-      xmlNsPtr cur = theNode->nsDef;
-      xmlNsPtr last = NULL;
-      const xmlChar *prefix = XMLSTRING(name);
-      
-      while (cur != NULL)
-        {
-          if ((cur->prefix != NULL) && 
-              (xmlStrcmp(prefix, cur->prefix) == 0))
-            {
-              if (last == NULL)
-                {
-                  internal->node.node->nsDef = cur->next;
-                }
-              else
-                {
-                  last->next = cur->next;
-                }
-              cur->next = NULL;
-              rebind_ns(theNode, cur, replacement_ns(theNode, cur));
-              xmlFreeNs(cur);
-              return;
-            }
-          last = cur;
-	  cur = cur->next;
-	}
-    }
+  [[self namespaceForPrefix: name] detach];
 }
 
 - (void) setNamespaces: (NSArray*)namespaces
 {
-  NSEnumerator *en = [namespaces objectEnumerator];
-  NSXMLNode *namespace = nil;
-  xmlNodePtr theNode = internal->node.node;
-  xmlNsPtr old = theNode->nsDef;
+  NSEnumerator	*en = [namespaces objectEnumerator];
+  NSXMLNode	*aNamespace;
 
-  theNode->nsDef = NULL;
-
-  // Add new ones
-  while ((namespace = (NSXMLNode *)[en nextObject]) != nil)
+  while ([internal->namespaceNodes count] > 0)
     {
-      [self addNamespace: namespace];
+      [[internal->namespaceNodes lastObject] detach];
     }
-
-  // Remove old namespaces, once nothing points at them
-  while (old != NULL)
+  while ((aNamespace = [en nextObject]) != nil)
     {
-      xmlNsPtr next = old->next;
-      xmlNsPtr to;
-
-      old->next = NULL;
-      for (to = theNode->nsDef; to != NULL; to = to->next)
-        {
-          if (xmlStrEqual(to->prefix, old->prefix) && xmlStrEqual(to->href, old->href))
-            {
-              break;
-            }
-        }
-      rebind_ns(theNode, old, to != NULL ? to : replacement_ns(theNode, old));
-      xmlFreeNs(old);
-      old = next;
+      [self addNamespace: aNamespace];
     }
 }
 
 - (NSArray*) namespaces
 {
-  // FIXME: Should we use xmlGetNsList()?
-  NSMutableArray *result = nil;
-  xmlNsPtr ns = internal->node.node->nsDef;
-
-  if (ns)
+  if (internal->namespaceNodes == nil)
     {
-      xmlNsPtr cur = NULL;
-
-      result = [NSMutableArray array];
-      for (cur = ns; cur != NULL; cur = cur->next)
-	{
-	  [result addObject: [NSXMLNode _objectForNode:
-                                          (xmlNodePtr)xmlCopyNamespace(cur)]];
-	}
+      return [NSArray array];
     }
-
-  return result;
+  return AUTORELEASE([internal->namespaceNodes copy]);
 }
 
 - (NSXMLNode*) namespaceForPrefix: (NSString*)name
 {
-  if (name != nil)
+  NSEnumerator	*e = [internal->namespaceNodes objectEnumerator];
+  NSXMLNode	*aNamespace;
+
+  if (name == nil)
     {
-      const xmlChar *prefix = XMLSTRING(name);
-      xmlNodePtr theNode = internal->node.node;
-      xmlNsPtr ns;
-      
-      ns = xmlSearchNs(theNode->doc, theNode, prefix);
-      if ((ns == NULL) && ([name length] == 0))
-        {
-          prefix = NULL;
-          ns = xmlSearchNs(theNode->doc, theNode, prefix);
-        }
-
-      if (ns != NULL)
-        {
-          return [NSXMLNode _objectForNode: (xmlNodePtr)xmlCopyNamespace(ns)];
-        }
+      name = @"";
     }
-
+  while ((aNamespace = [e nextObject]) != nil)
+    {
+      if ([[aNamespace name] isEqualToString: name])
+	{
+	  return aNamespace;
+	}
+    }
   return nil;
 }
 
 - (NSXMLNode*) resolveNamespaceForName: (NSString*)name
 {
-  NSString *prefix = [[self class] prefixForName: name];
+  NSString	*prefix = [[self class] prefixForName: name];
+  NSXMLNode	*node;
 
-  // Return the default namespace for an empty prefix
-  if (nil != prefix)
+  if ([prefix isEqualToString: @"xml"])
     {
-      return [self namespaceForPrefix: prefix];
+      return [NSXMLNode predefinedNamespaceForPrefix: prefix];
     }
+  for (node = self; [node kind] == NSXMLElementKind; node = [node parent])
+    {
+      NSXMLNode	*ns = [(NSXMLElement*)node namespaceForPrefix: prefix];
 
+      if (ns != nil)
+	{
+	  return ns;
+	}
+    }
   return nil;
 }
 
 - (NSString*) resolvePrefixForNamespaceURI: (NSString*)namespaceURI
 {
-  const xmlChar *uri = XMLSTRING(namespaceURI);
-  xmlNsPtr ns = xmlSearchNsByHref(internal->node.node->doc, internal->node.node, uri);
+  NSXMLNode	*node;
 
-  if (ns)
+  if ([namespaceURI isEqualToString: XMLNamespaceURI])
     {
-      return StringFromXMLStringPtr(ns->prefix);
+      return @"xml";
     }
+  for (node = self; [node kind] == NSXMLElementKind; node = [node parent])
+    {
+      NSEnumerator	*e;
+      NSXMLNode		*ns;
 
+      e = [[(NSXMLElement*)node namespaces] objectEnumerator];
+      while ((ns = [e nextObject]) != nil)
+	{
+	  if ([[ns stringValue] isEqualToString: namespaceURI])
+	    {
+	      return [ns name];
+	    }
+	}
+    }
   return nil;
 }
 
 - (void) insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index
 {
-  NSXMLNodeKind	theKind = [child kind];
-  NSUInteger childCount = [self childCount];
-
-  // Check to make sure this is a valid addition...
-  NSAssert(nil != child, NSInvalidArgumentException);
-  NSAssert(index <= childCount, NSInvalidArgumentException);
-  NSAssert(NSXMLAttributeKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDTDKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLDocumentKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLElementDeclarationKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLEntityDeclarationKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLInvalidKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLNamespaceKind != theKind, NSInvalidArgumentException);
-  NSAssert(NSXMLNotationDeclarationKind != theKind, NSInvalidArgumentException);
-
-/* On OSX we get NSInternalInconsistencyException if we try to add an element
- * which is already a child of some other parent.  So presumably we shouldn't
- * be auto-removing...
- * 
- *  if (nil != [child parent])
- *    {
- *      [child detach];
- *    }
- */
-  NSAssert(nil == [child parent], NSInternalInconsistencyException);
-
   [self _insertChild: child atIndex: index];
 }
 
@@ -882,28 +752,12 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
 
 - (void) removeChildAtIndex: (NSUInteger)index
 {
-  NSXMLNode *child;
-
-  if (index >= [self childCount])
-    {
-      [NSException raise: NSRangeException
-                  format: @"index too large"];
-    }
-
-  child = [self childAtIndex: index];
-  [child detach];
+  [self _removeChildAtIndex: index];
 }
 
 - (void) setChildren: (NSArray*)children
 {
-  NSUInteger count = [self childCount];
-
-  while (count-- > 0)
-    {
-      [self removeChildAtIndex: count];
-    }
-
-  [self insertChildren: children atIndex: 0];
+  [self _setChildren: children];
 }
 
 - (void) addChild: (NSXMLNode*)child
@@ -913,123 +767,67 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
 
 - (void) replaceChildAtIndex: (NSUInteger)index withNode: (NSXMLNode*)theNode
 {
+  if (theNode == [self childAtIndex: index])
+    {
+      return;
+    }
   [self insertChild: theNode atIndex: index];
   [self removeChildAtIndex: index + 1];
 }
 
-/* Text nodes added by NSXMLNode are given a unique name string so that
- * libxml2 does not merge them behind our back, but xmlTextMerge() only merges
- * nodes whose names are the same pointer.  So give the nodes the shared
- * constant name for the merge, and make the survivor's name unique again.
+/* Whether node is text that normalizing may join with the text around it.
  */
-static void
-useSharedTextName(xmlNodePtr node)
+static BOOL
+isJoinable(NSXMLNode *node, BOOL preserve)
 {
-  if (node->name != xmlStringText && node->name != xmlStringTextNoenc)
-    {
-      xmlFree((xmlChar*)node->name);
-      node->name = xmlStringText;
-    }
-}
-
-static void
-joinTextNodes(xmlNodePtr nodeA, xmlNodePtr nodeB, NSMutableArray *nodesToDelete)
-{
-  NSXMLNode *objA = (nodeA->_private);
-  NSXMLNode *objB = (nodeB->_private);
-
-  if (nodeA->type != XML_TEXT_NODE || nodeB->type != XML_TEXT_NODE)
-    {
-      return;	// xmlTextMerge() can't merge CDATA, so leave both as they are
-    }
-
-  useSharedTextName(nodeA);
-  useSharedTextName(nodeB);
-  xmlTextMerge(nodeA, nodeB); // merge nodeB into nodeA
-  nodeA->name = xmlStrdup((const xmlChar*)"text");
-
-  if (objA != nil) // objA gets the merged node
-    {
-      if (objB != nil) // objB is now invalid
-	{
-	  /* set it to be invalid and make sure it's not
-	   * pointing to a freed node
-	   */
-	  [objB _invalidate];
-	  [nodesToDelete addObject: objB];
-	}
-    }
-  else if (objB != nil) // there is no objA -- objB gets the merged node
-    {
-      [objB _setNode: nodeA]; // nodeA is the remaining (merged) node
-    }
+  return ([node kind] == NSXMLTextKind
+    && !(preserve && ([node _options] & NSXMLNodeIsCDATA))) ? YES : NO;
 }
 
 - (void) normalizeAdjacentTextNodesPreservingCDATA: (BOOL)preserve
 {
-  NSEnumerator		*subEnum = [internal->subNodes objectEnumerator];
-  NSXMLNode		*subNode = nil;
-  NSMutableArray	*nodesToDelete = [NSMutableArray array];
+  NSUInteger	i = 0;
 
-  while ((subNode = [subEnum nextObject]))
+  if ([self childCount] < 2)
     {
-      xmlNodePtr theNode = [subNode _node];
-      xmlNodePtr prev;
-      xmlNodePtr next;
-
-      if (NULL == theNode)
-	{
-	  /* This node was merged into a neighbour earlier in this pass
-	   * and invalidated; it's only removed from subNodes afterwards.
-	   */
-	  continue;
-	}
-      prev = theNode->prev;
-      next = theNode->next;
-
-      if (theNode->type == XML_ELEMENT_NODE)
-	{
-	  [(NSXMLElement *)subNode
-	    normalizeAdjacentTextNodesPreservingCDATA: preserve];
-	}
-      else if (theNode->type == XML_TEXT_NODE
-	|| (theNode->type == XML_CDATA_SECTION_NODE && !preserve))
-	{
-	  if (next && (next->type == XML_TEXT_NODE
-	    || (next->type == XML_CDATA_SECTION_NODE && !preserve)))
-	    {
-	      //combine node & node->next
-	      joinTextNodes(theNode, theNode->next, nodesToDelete);
-	    }
-	  if (prev && (prev->type == XML_TEXT_NODE
-	    || (prev->type == XML_CDATA_SECTION_NODE && !preserve)))
-	    {
-	      /* combine node->prev & node
-	       * join the text of both nodes
-	       * assign the joined text to the earlier of the two
-	       * nodes that has an ObjC object
-	       * unlink the other node
-	       * delete the other node's object (maybe add it to a
-	       * list of nodes to delete when we're done? --
-	       * or just set its node to null, and then remove it
-	       * from our subNodes when we're done iterating it)
-	       * (or maybe we need to turn it into an NSInvalidNode too??)
-	       */
-	      joinTextNodes(theNode->prev, theNode, nodesToDelete);
-	    }
-
-	}
+      return;
     }
-  if ([nodesToDelete count] > 0)
+  while (i < [self childCount])
     {
-      subEnum = [nodesToDelete objectEnumerator];
-      while ((subNode = [subEnum nextObject]))
+      NSXMLNode	*child = [self childAtIndex: i];
+
+      if ([child kind] == NSXMLElementKind)
 	{
-	  [self _removeSubNode: subNode];
+	  [(NSXMLElement*)child normalizeAdjacentTextNodesPreservingCDATA:
+	    preserve];
+	  i++;
+	}
+      else if (isJoinable(child, preserve))
+	{
+	  NSMutableString	*text = [NSMutableString string];
+
+	  while (i < [self childCount]
+	    && isJoinable([self childAtIndex: i], preserve))
+	    {
+	      [text appendString: [[self childAtIndex: i] stringValue]];
+	      [self removeChildAtIndex: i];
+	    }
+	  if ([text length] > 0)
+	    {
+	      NSXMLNode	*joined;
+
+	      joined = [[NSXMLNode alloc] initWithKind: NSXMLTextKind];
+	      [joined setStringValue: text];
+	      [self insertChild: joined atIndex: i];
+	      RELEASE(joined);
+	      i++;
+	    }
+	}
+      else
+	{
+	  i++;
 	}
     }
 }
 
 @end
-
-#endif	/* HAVE_LIBXML */
