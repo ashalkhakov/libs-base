@@ -63,7 +63,6 @@ GS_EXPORT NSString *const NSCalendarIdentifierIslamicUmmAlQura;
 #endif
 
 // NSCalendarOptions enum
-// These values are currently NOT supported in this NSCalendar implementation.
 #if OS_API_VERSION(MAC_OS_X_VERSION_10_9, GS_API_LATEST)
 typedef NSUInteger NSCalendarOptions;
 enum
@@ -360,6 +359,11 @@ GS_EXPORT_CLASS
 /**
  * Returns the minimum range of unit.
  */
+- (NSRange) minimumRangeOfUnit: (NSCalendarUnit)unit;
+
+/**
+ * Obsolete spelling of -minimumRangeOfUnit:.
+ */
 - (NSRange) minimumRangeofUnit: (NSCalendarUnit)unit;
 
 /**
@@ -424,6 +428,106 @@ yearForWeekOfYear: (NSInteger *)yearValuePointer
  */
 - (NSInteger) component: (NSCalendarUnit)unit 
                fromDate: (NSDate *)date;
+
+/** Returns the date made of the given components, as
+ * -dateFromComponents: would.
+ */
+- (NSDate *) dateWithEra: (NSInteger)eraValue
+                    year: (NSInteger)yearValue
+                   month: (NSInteger)monthValue
+                     day: (NSInteger)dayValue
+                    hour: (NSInteger)hourValue
+                  minute: (NSInteger)minuteValue
+                  second: (NSInteger)secondValue
+              nanosecond: (NSInteger)nanosecondValue;
+
+/** Returns the date made of the given week-based components, as
+ * -dateFromComponents: would.
+ */
+- (NSDate *) dateWithEra: (NSInteger)eraValue
+       yearForWeekOfYear: (NSInteger)yearValue
+              weekOfYear: (NSInteger)weekValue
+                 weekday: (NSInteger)weekdayValue
+                    hour: (NSInteger)hourValue
+                  minute: (NSInteger)minuteValue
+                  second: (NSInteger)secondValue
+              nanosecond: (NSInteger)nanosecondValue;
+
+/** Returns the first moment of the day containing date.  Where the day
+ * has no midnight, that is the first moment which exists; where it has
+ * two, the first of them.
+ */
+- (NSDate *) startOfDayForDate: (NSDate *)date;
+
+/** Returns all the components of date, as if the receiver were in the
+ * time zone tz, with the calendar and time zone set.
+ */
+- (NSDateComponents *) componentsInTimeZone: (NSTimeZone *)tz
+                                   fromDate: (NSDate *)date;
+
+/** Compares two dates down to the given unit; smaller units are ignored.
+ */
+- (NSComparisonResult) compareDate: (NSDate *)date1
+                            toDate: (NSDate *)date2
+                 toUnitGranularity: (NSCalendarUnit)unit;
+
+/** Returns YES when -compareDate:toDate:toUnitGranularity: returns
+ * NSOrderedSame.
+ */
+- (BOOL) isDate: (NSDate *)date1
+    equalToDate: (NSDate *)date2
+toUnitGranularity: (NSCalendarUnit)unit;
+
+/** Returns YES when the two dates fall on the same day.
+ */
+- (BOOL) isDate: (NSDate *)date1 inSameDayAsDate: (NSDate *)date2;
+
+/** Returns YES when date falls on the current day.
+ */
+- (BOOL) isDateInToday: (NSDate *)date;
+
+/** Returns YES when date falls on the day before the current day.
+ */
+- (BOOL) isDateInYesterday: (NSDate *)date;
+
+/** Returns YES when date falls on the day after the current day.
+ */
+- (BOOL) isDateInTomorrow: (NSDate *)date;
+
+/** Returns YES when date falls within a weekend of the receiver's locale.
+ */
+- (BOOL) isDateInWeekend: (NSDate *)date;
+
+/** Returns by reference the start and length of the weekend containing
+ * date, or NO when date is not in a weekend.
+ */
+- (BOOL) rangeOfWeekendStartDate: (NSDate **)datep
+                        interval: (NSTimeInterval *)tip
+                  containingDate: (NSDate *)date;
+
+/** Returns by reference the start and length of the next weekend after
+ * date (or the one before it with NSCalendarSearchBackwards).  A weekend
+ * containing date is not returned.
+ */
+- (BOOL) nextWeekendStartDate: (NSDate **)datep
+                     interval: (NSTimeInterval *)tip
+                      options: (NSCalendarOptions)options
+                    afterDate: (NSDate *)date;
+
+/** Returns the difference between the dates the two sets of components
+ * describe, in the given units.
+ */
+- (NSDateComponents *) components: (NSCalendarUnit)unitFlags
+               fromDateComponents: (NSDateComponents *)startingDateComp
+                 toDateComponents: (NSDateComponents *)resultDateComp
+                          options: (NSCalendarOptions)options;
+
+/** Returns date with value added to the given unit.
+ */
+- (NSDate *) dateByAddingUnit: (NSCalendarUnit)unit
+                        value: (NSInteger)value
+                       toDate: (NSDate *)date
+                      options: (NSCalendarOptions)options;
 #endif
 
 @end

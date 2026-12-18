@@ -352,6 +352,18 @@ _startOfDay(UCalendar *cal, int32_t jd)
     UCAL_WALLTIME_LAST, UCAL_WALLTIME_FIRST, NULL);
 }
 
+/* Whether the day jd is (at least partly) in a weekend. */
+static BOOL
+_isWeekendDay(UCalendar *cal, int32_t jd)
+{
+  UErrorCode	err = U_ZERO_ERROR;
+  GSDay		d;
+
+  _day(cal, jd, &d);
+  return ucal_getDayOfWeekType(cal, d.weekday, &err) != UCAL_WEEKDAY
+    && U_SUCCESS(err);
+}
+
 /* The first day of the unit containing d, and the first day after it. */
 static BOOL
 _unitDays(UCalendar *cal, NSCalendarUnit unit, const GSDay *d,
@@ -1135,6 +1147,11 @@ do \
 
 - (NSRange) minimumRangeofUnit: (NSCalendarUnit) unit
 {
+  return [self minimumRangeOfUnit: unit];
+}
+
+- (NSRange) minimumRangeOfUnit: (NSCalendarUnit) unit
+{
   NSRange result = NSMakeRange (0, 0);
 #if GS_USE_ICU == 1
   UCalendarDateFields dateField;
@@ -1386,6 +1403,318 @@ do \
 
   return NO;
 #endif
+}
+
+
+- (NSDate*) dateWithEra: (NSInteger)eraValue
+                   year: (NSInteger)yearValue
+                  month: (NSInteger)monthValue
+                    day: (NSInteger)dayValue
+                   hour: (NSInteger)hourValue
+                 minute: (NSInteger)minuteValue
+                 second: (NSInteger)secondValue
+             nanosecond: (NSInteger)nanosecondValue
+{
+  NSDateComponents	*comps = AUTORELEASE([NSDateComponents new]);
+
+  [comps setEra: eraValue];
+  [comps setYear: yearValue];
+  [comps setMonth: monthValue];
+  [comps setDay: dayValue];
+  [comps setHour: hourValue];
+  [comps setMinute: minuteValue];
+  [comps setSecond: secondValue];
+  [comps setNanosecond: nanosecondValue];
+  return [self dateFromComponents: comps];
+}
+
+- (NSDate*) dateWithEra: (NSInteger)eraValue
+      yearForWeekOfYear: (NSInteger)yearValue
+             weekOfYear: (NSInteger)weekValue
+                weekday: (NSInteger)weekdayValue
+                   hour: (NSInteger)hourValue
+                 minute: (NSInteger)minuteValue
+                 second: (NSInteger)secondValue
+             nanosecond: (NSInteger)nanosecondValue
+{
+  NSDateComponents	*comps = AUTORELEASE([NSDateComponents new]);
+
+  [comps setEra: eraValue];
+  [comps setYearForWeekOfYear: yearValue];
+  [comps setWeekOfYear: weekValue];
+  [comps setWeekday: weekdayValue];
+  [comps setHour: hourValue];
+  [comps setMinute: minuteValue];
+  [comps setSecond: secondValue];
+  [comps setNanosecond: nanosecondValue];
+  return [self dateFromComponents: comps];
+}
+
+- (NSDate*) startOfDayForDate: (NSDate*)date
+{
+  NSDate	*start = nil;
+
+  if ([self rangeOfUnit: NSCalendarUnitDay
+              startDate: &start
+               interval: NULL
+                forDate: date])
+    {
+      return start;
+    }
+  return nil;
+}
+
+- (NSDateComponents*) componentsInTimeZone: (NSTimeZone*)tz
+                                  fromDate: (NSDate*)date
+{
+  NSCalendar	*cal = AUTORELEASE([self copy]);
+
+  [cal setTimeZone: tz];
+  return [cal components: NSCalendarUnitEra | NSCalendarUnitYear
+    | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour
+    | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitWeekday
+    | NSCalendarUnitWeekdayOrdinal | NSCalendarUnitQuarter
+    | NSCalendarUnitWeekOfMonth | NSCalendarUnitWeekOfYear
+    | NSCalendarUnitYearForWeekOfYear | NSCalendarUnitNanosecond
+    | NSCalendarUnitCalendar | NSCalendarUnitTimeZone
+                fromDate: date];
+}
+
+- (NSComparisonResult) compareDate: (NSDate*)date1
+                            toDate: (NSDate*)date2
+                 toUnitGranularity: (NSCalendarUnit)unit
+{
+  NSComparisonResult	order = [date1 compare: date2];
+  NSDate		*start1 = nil;
+  NSDate		*start2 = nil;
+  NSDateComponents	*c1;
+  NSDateComponents	*c2;
+  NSCalendarUnit	units;
+  NSCalendarUnit	u;
+
+  switch (unit)
+    {
+      case NSCalendarUnitNanosecond:
+        return order;
+      case NSCalendarUnitSecond:
+      case NSCalendarUnitMinute:
+      case NSCalendarUnitHour:
+        if ([self rangeOfUnit: unit startDate: &start1 interval: NULL
+                      forDate: date1]
+          && [self rangeOfUnit: unit startDate: &start2 interval: NULL
+                       forDate: date2]
+          && [start1 isEqualToDate: start2])
+          {
+            return NSOrderedSame;
+          }
+        return order;
+      case NSCalendarUnitEra:
+        units = NSCalendarUnitEra;
+        break;
+      case NSCalendarUnitYear:
+        units = NSCalendarUnitEra | NSCalendarUnitYear;
+        break;
+      case NSCalendarUnitYearForWeekOfYear:
+        units = NSCalendarUnitEra | NSCalendarUnitYearForWeekOfYear;
+        break;
+      case NSCalendarUnitQuarter:
+        units = NSCalendarUnitEra | NSCalendarUnitYear | NSCalendarUnitQuarter;
+        break;
+      case NSCalendarUnitMonth:
+        units = NSCalendarUnitEra | NSCalendarUnitYear | NSCalendarUnitMonth;
+        break;
+      case NSCalendarUnitWeekOfYear:
+        units = NSCalendarUnitEra | NSCalendarUnitYearForWeekOfYear
+          | NSCalendarUnitWeekOfYear;
+        break;
+      case NSCalendarUnitWeekOfMonth:
+      case NSCalendarUnitWeekdayOrdinal:
+        units = NSCalendarUnitEra | NSCalendarUnitYear
+          | NSCalendarUnitMonth | unit;
+        break;
+      case NSCalendarUnitDay:
+      case NSCalendarUnitWeekday:
+        units = NSCalendarUnitEra | NSCalendarUnitYear
+          | NSCalendarUnitMonth | NSCalendarUnitDay;
+        break;
+      default:
+        [NSException raise: NSInvalidArgumentException
+                    format: @"%@ unit %lu is not supported",
+          NSStringFromSelector(_cmd), (unsigned long)unit];
+        return NSOrderedSame;
+    }
+  c1 = [self components: units fromDate: date1];
+  c2 = [self components: units fromDate: date2];
+  for (u = 1; u <= units; u <<= 1)
+    {
+      if ((units & u) && [c1 valueForComponent: u] != [c2 valueForComponent: u])
+        {
+          return order;
+        }
+    }
+  if ([c1 leapMonth] != [c2 leapMonth])
+    {
+      return order;
+    }
+  return NSOrderedSame;
+}
+
+- (BOOL) isDate: (NSDate*)date1
+    equalToDate: (NSDate*)date2
+toUnitGranularity: (NSCalendarUnit)unit
+{
+  return [self compareDate: date1 toDate: date2 toUnitGranularity: unit]
+    == NSOrderedSame;
+}
+
+- (BOOL) isDate: (NSDate*)date1 inSameDayAsDate: (NSDate*)date2
+{
+  return [self compareDate: date1
+                    toDate: date2
+         toUnitGranularity: NSCalendarUnitDay] == NSOrderedSame;
+}
+
+- (BOOL) isDateInToday: (NSDate*)date
+{
+  return [self isDate: date inSameDayAsDate: [NSDate date]];
+}
+
+- (BOOL) isDateInYesterday: (NSDate*)date
+{
+  NSDate	*day = [self dateByAddingUnit: NSCalendarUnitDay
+					value: -1
+				       toDate: [NSDate date]
+				      options: 0];
+
+  return [self isDate: date inSameDayAsDate: day];
+}
+
+- (BOOL) isDateInTomorrow: (NSDate*)date
+{
+  NSDate	*day = [self dateByAddingUnit: NSCalendarUnitDay
+					value: 1
+				       toDate: [NSDate date]
+				      options: 0];
+
+  return [self isDate: date inSameDayAsDate: day];
+}
+
+- (BOOL) isDateInWeekend: (NSDate*)date
+{
+#if GS_USE_ICU == 1
+  UErrorCode	err = U_ZERO_ERROR;
+  UBool		result = ucal_isWeekend(my->cal, _udate(date), &err);
+
+  return U_SUCCESS(err) && result;
+#else
+  return NO;
+#endif
+}
+
+- (BOOL) rangeOfWeekendStartDate: (NSDate**)datep
+                        interval: (NSTimeInterval*)tip
+                  containingDate: (NSDate*)date
+{
+#if GS_USE_ICU == 1
+  int32_t	jd;
+  int32_t	first;
+  int32_t	next;
+  UDate		start;
+
+  if (![self isDateInWeekend: date])
+    {
+      return NO;
+    }
+  jd = _julianDay(my->cal, _udate(date));
+  for (first = jd; first > jd - 7 && _isWeekendDay(my->cal, first - 1);)
+    {
+      first--;
+    }
+  for (next = jd + 1; next < jd + 8 && _isWeekendDay(my->cal, next);)
+    {
+      next++;
+    }
+  start = _startOfDay(my->cal, first);
+  if (datep != NULL)
+    {
+      *datep = [NSDate dateWithTimeIntervalSince1970: start / 1000.0];
+    }
+  if (tip != NULL)
+    {
+      *tip = (_startOfDay(my->cal, next) - start) / 1000.0;
+    }
+  return YES;
+#else
+  return NO;
+#endif
+}
+
+- (BOOL) nextWeekendStartDate: (NSDate**)datep
+                     interval: (NSTimeInterval*)tip
+                      options: (NSCalendarOptions)options
+                    afterDate: (NSDate*)date
+{
+#if GS_USE_ICU == 1
+  BOOL		backwards = (options & NSCalendarSearchBackwards) ? YES : NO;
+  NSDate	*start = nil;
+  int32_t	jd;
+  int		n;
+
+  jd = _julianDay(my->cal, _udate(date));
+  if (backwards && [self rangeOfWeekendStartDate: &start
+					interval: NULL
+				  containingDate: date])
+    {
+      jd = _julianDay(my->cal, _udate(start)) - 1;
+    }
+  else if (!backwards)
+    {
+      jd++;
+    }
+  for (n = 0; n < 14; n++, jd += backwards ? -1 : 1)
+    {
+      if (_isWeekendDay(my->cal, jd) && !_isWeekendDay(my->cal, jd - 1))
+        {
+          start = [NSDate dateWithTimeIntervalSince1970:
+            _startOfDay(my->cal, jd) / 1000.0];
+          return [self rangeOfWeekendStartDate: datep
+				      interval: tip
+				containingDate: start];
+        }
+    }
+  return NO;
+#else
+  return NO;
+#endif
+}
+
+- (NSDateComponents*) components: (NSCalendarUnit)unitFlags
+              fromDateComponents: (NSDateComponents*)startingDateComp
+                toDateComponents: (NSDateComponents*)resultDateComp
+                         options: (NSCalendarOptions)options
+{
+  NSDate	*from = [self dateFromComponents: startingDateComp];
+  NSDate	*to = [self dateFromComponents: resultDateComp];
+
+  if (from == nil || to == nil)
+    {
+      return nil;
+    }
+  return [self components: unitFlags
+                 fromDate: from
+                   toDate: to
+                  options: options];
+}
+
+- (NSDate*) dateByAddingUnit: (NSCalendarUnit)unit
+                       value: (NSInteger)value
+                      toDate: (NSDate*)date
+                     options: (NSCalendarOptions)options
+{
+  NSDateComponents	*comps = AUTORELEASE([NSDateComponents new]);
+
+  [comps setValue: value forComponent: unit];
+  return [self dateByAddingComponents: comps toDate: date options: options];
 }
 
 - (void) getEra: (NSInteger*)eraValuePointer
@@ -1805,10 +2134,12 @@ typedef struct {
     }
   if (my->tz != nil)
     {
-      calendar = AUTORELEASE([calendar copy]);
-      [calendar setTimeZone: my->tz];
+      found = [calendar componentsInTimeZone: my->tz fromDate: date];
     }
-  found = [calendar components: units fromDate: date];
+  else
+    {
+      found = [calendar components: units fromDate: date];
+    }
   for (u = 1; u <= units; u <<= 1)
     {
       if ((units & u) && [self valueForComponent: u] != NSDateComponentUndefined
