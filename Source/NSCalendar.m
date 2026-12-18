@@ -263,7 +263,7 @@ _components(UCalendar *cal, NSUInteger unitFlags, NSDate *date,
   return AUTORELEASE(comps);
 }
 
-/* The fields of one day. */
+/* The fields of one day, for the searches over days. */
 typedef struct {
   int32_t	jd;
   int32_t	era;
@@ -350,6 +350,372 @@ _startOfDay(UCalendar *cal, int32_t jd)
 {
   return _wallTime(cal, jd, 0, 0, 0,
     UCAL_WALLTIME_LAST, UCAL_WALLTIME_FIRST, NULL);
+}
+
+/* What a search for a date matching components looks for. */
+typedef struct {
+  NSInteger	era;
+  NSInteger	year;
+  NSInteger	quarter;
+  NSInteger	month;
+  NSInteger	day;
+  NSInteger	weekday;
+  NSInteger	weekdayOrdinal;
+  NSInteger	weekOfMonth;
+  NSInteger	weekOfYear;
+  NSInteger	yearForWeekOfYear;
+  NSInteger	hour;
+  NSInteger	minute;
+  NSInteger	second;
+  NSInteger	nanosecond;
+  BOOL		hasDay;
+  BOOL		hasTime;
+  BOOL		backwards;
+  BOOL		last;
+  enum { GSMatchStrictly, GSMatchNextTime, GSMatchNextPreserving,
+    GSMatchPreviousPreserving } policy;
+  int32_t	firstWeekday;
+  int32_t	keepHour;
+  int32_t	keepMinute;
+  int32_t	keepSecond;
+} GSMatch;
+
+static BOOL
+_inRange(NSInteger v, NSInteger lo, NSInteger hi)
+{
+  return v == UNDEF || (v >= lo && v <= hi);
+}
+
+static BOOL
+_setUpMatch(GSMatch *m, NSDateComponents *comps, NSCalendarOptions opts)
+{
+  m->era = [comps era];
+  m->year = [comps year];
+  m->quarter = [comps quarter];
+  m->month = [comps month];
+  m->day = [comps day];
+  m->weekday = [comps weekday];
+  m->weekdayOrdinal = [comps weekdayOrdinal];
+  m->weekOfMonth = [comps weekOfMonth];
+  m->weekOfYear = [comps weekOfYear];
+  m->yearForWeekOfYear = [comps yearForWeekOfYear];
+  m->hour = [comps hour];
+  m->minute = [comps minute];
+  m->second = [comps second];
+  m->nanosecond = [comps nanosecond];
+  m->hasDay = (m->era != UNDEF || m->year != UNDEF || m->quarter != UNDEF
+    || m->month != UNDEF || m->day != UNDEF || m->weekday != UNDEF
+    || m->weekdayOrdinal != UNDEF || m->weekOfMonth != UNDEF
+    || m->weekOfYear != UNDEF || m->yearForWeekOfYear != UNDEF);
+  m->hasTime = (m->hour != UNDEF || m->minute != UNDEF
+    || m->second != UNDEF || m->nanosecond != UNDEF);
+
+  if (opts & NSCalendarMatchStrictly)
+    m->policy = GSMatchStrictly;
+  else if (opts & NSCalendarMatchNextTimePreservingSmallerUnits)
+    m->policy = GSMatchNextPreserving;
+  else if (opts & NSCalendarMatchPreviousTimePreservingSmallerUnits)
+    m->policy = GSMatchPreviousPreserving;
+  else
+    m->policy = GSMatchNextTime;
+  m->backwards = (opts & NSCalendarSearchBackwards) ? YES : NO;
+  /* Searching backwards, the first of two matches met is the later. */
+  m->last = ((opts & NSCalendarMatchLast) ? YES : NO) != m->backwards;
+
+  return (m->hasDay || m->hasTime)
+    && _inRange(m->quarter, 1, 4) && _inRange(m->month, 1, 13)
+    && _inRange(m->day, 1, 31) && _inRange(m->weekday, 1, 7)
+    && _inRange(m->weekdayOrdinal, -6, 6) && _inRange(m->weekOfMonth, 0, 6)
+    && _inRange(m->weekOfYear, 1, 53) && _inRange(m->hour, 0, 23)
+    && _inRange(m->minute, 0, 59) && _inRange(m->second, 0, 59)
+    && _inRange(m->nanosecond, 0, 999999999);
+}
+
+#define	MISMATCH(f, v)	(m->f != UNDEF && m->f != (v))
+
+static BOOL
+_monthMatches(const GSMatch *m, const GSDay *d)
+{
+  return !MISMATCH(era, d->era) && !MISMATCH(year, d->year)
+    && !MISMATCH(month, d->month)
+    && !MISMATCH(quarter, (d->month + 2) / 3);
+}
+
+static BOOL
+_dayMatches(const GSMatch *m, const GSDay *d)
+{
+  return _monthMatches(m, d) && !MISMATCH(day, d->day)
+    && !MISMATCH(weekday, d->weekday)
+    && !MISMATCH(weekdayOrdinal, d->weekdayOrdinal)
+    && !MISMATCH(weekOfMonth, d->weekOfMonth)
+    && !MISMATCH(weekOfYear, d->weekOfYear)
+    && !MISMATCH(yearForWeekOfYear, d->yearForWeekOfYear);
+}
+
+/* The next day worth trying after d, which does not match. */
+static int32_t
+_skip(const GSMatch *m, const GSDay *d)
+{
+  int32_t	jd = d->jd;
+  int32_t	toWeek;
+
+  if (m->backwards)
+    {
+      if (MISMATCH(era, d->era) || MISMATCH(weekday, d->weekday)
+        || MISMATCH(weekdayOrdinal, d->weekdayOrdinal))
+        return jd - 1;
+      if (MISMATCH(year, d->year))
+        return jd - d->dayOfYear;
+      if (MISMATCH(month, d->month) || MISMATCH(quarter, (d->month + 2) / 3))
+        return jd - d->day;
+      if (MISMATCH(day, d->day))
+        return (d->day > m->day) ? jd - (d->day - m->day) : jd - d->day;
+      toWeek = (d->weekday - m->firstWeekday + 7) % 7 + 1;
+      if (MISMATCH(weekOfMonth, d->weekOfMonth))
+        return jd - ((toWeek < d->day) ? toWeek : d->day);
+      return jd - toWeek;
+    }
+  if (MISMATCH(era, d->era) || MISMATCH(weekday, d->weekday)
+    || MISMATCH(weekdayOrdinal, d->weekdayOrdinal))
+    return jd + 1;
+  if (MISMATCH(year, d->year))
+    return jd + d->yearLength - d->dayOfYear + 1;
+  if (MISMATCH(month, d->month) || MISMATCH(quarter, (d->month + 2) / 3))
+    return jd + d->monthLength - d->day + 1;
+  if (MISMATCH(day, d->day))
+    return (d->day < m->day && m->day <= d->monthLength)
+      ? jd + (m->day - d->day) : jd + d->monthLength - d->day + 1;
+  toWeek = (m->firstWeekday - d->weekday + 6) % 7 + 1;
+  if (MISMATCH(weekOfMonth, d->weekOfMonth)
+    && d->monthLength - d->day + 1 < toWeek)
+    return jd + d->monthLength - d->day + 1;
+  return jd + toWeek;
+}
+
+/* Whether t is on the searched side of the start. */
+static inline BOOL
+_beyond(const GSMatch *m, UDate t, UDate start)
+{
+  return m->backwards ? (t < start) : (t > start);
+}
+
+/* The match on day jd beyond start, if there is one. */
+static BOOL
+_matchOnDay(UCalendar *cal, const GSMatch *m, int32_t jd, UDate start,
+  UDate *result, BOOL *exact)
+{
+  double	ns = (m->nanosecond == UNDEF) ? 0.0 : m->nanosecond / 1.0e6;
+  UDate		udate;
+
+  if (m->hasDay || m->hour != UNDEF)
+    {
+      BOOL	exists = YES;
+
+      if (!m->hasTime)
+        {
+          udate = _startOfDay(cal, jd);
+        }
+      else
+        {
+          UCalendarWallTimeOption skipped;
+
+          switch (m->policy)
+            {
+              case GSMatchNextTime:
+                skipped = UCAL_WALLTIME_NEXT_VALID;
+                break;
+              case GSMatchPreviousPreserving:
+                skipped = UCAL_WALLTIME_FIRST;
+                break;
+              default:
+                skipped = UCAL_WALLTIME_LAST;
+                break;
+            }
+          udate = _wallTime(cal, jd,
+            (m->hour == UNDEF) ? 0 : m->hour,
+            (m->minute == UNDEF) ? 0 : m->minute,
+            (m->second == UNDEF) ? 0 : m->second, skipped,
+            m->last ? UCAL_WALLTIME_LAST : UCAL_WALLTIME_FIRST, &exists);
+          if (exists)
+            {
+              udate += ns;
+            }
+          else if (m->policy == GSMatchStrictly)
+            {
+              return NO;
+            }
+        }
+      if (!_beyond(m, udate, start))
+        {
+          return NO;
+        }
+      *result = udate;
+      *exact = exists;
+      return YES;
+    }
+  else
+    {
+      UErrorCode	err = U_ZERO_ERROR;
+      UDate		base = _startOfDay(cal, jd);
+      UDate		end = _startOfDay(cal, jd + 1);
+      double		step;
+      double		offset;
+      double		k;
+
+      if (m->minute != UNDEF)
+        {
+          step = 3600000.0;
+          offset = m->minute * 60000.0
+            + ((m->second == UNDEF) ? 0 : m->second * 1000.0) + ns;
+        }
+      else if (m->second != UNDEF)
+        {
+          step = 60000.0;
+          offset = m->second * 1000.0 + ns;
+        }
+      else
+        {
+          step = 1000.0;
+          offset = ns;
+        }
+      k = floor(((m->backwards ? ((start < end) ? start : end) : start)
+        - base - offset) / step);
+      if (k < 0)
+        {
+          k = m->backwards ? -1 : 0;
+        }
+      while (k >= 0)
+        {
+          udate = base + k * step + offset;
+          if (udate >= end)
+            {
+              if (!m->backwards)
+                {
+                  break;
+                }
+            }
+          else if (_beyond(m, udate, start))
+            {
+              ucal_setMillis(cal, floor(udate), &err);
+              if ((m->minute == UNDEF
+                || ucal_get(cal, UCAL_MINUTE, &err) == m->minute)
+                && (m->second == UNDEF
+                || ucal_get(cal, UCAL_SECOND, &err) == m->second))
+                {
+                  *result = udate;
+                  *exact = YES;
+                  return YES;
+                }
+            }
+          k += m->backwards ? -1 : 1;
+        }
+      return NO;
+    }
+}
+
+/* What stands in for a day of the month which month d has not got. */
+static UDate
+_missingDay(UCalendar *cal, const GSMatch *m, const GSDay *d)
+{
+  int32_t	jd;
+
+  if (m->policy == GSMatchNextTime)
+    {
+      return _startOfDay(cal, d->jd - d->day + d->monthLength + 1);
+    }
+  jd = d->jd - d->day + d->monthLength;
+  if (m->policy == GSMatchNextPreserving)
+    {
+      jd++;
+    }
+  return _wallTime(cal, jd,
+    (m->hour == UNDEF) ? m->keepHour : m->hour,
+    (m->minute == UNDEF) ? m->keepMinute : m->minute,
+    (m->second == UNDEF) ? m->keepSecond : m->second,
+    UCAL_WALLTIME_LAST, UCAL_WALLTIME_FIRST, NULL)
+    + ((m->nanosecond == UNDEF) ? 0.0 : m->nanosecond / 1.0e6);
+}
+
+#define	GS_SEARCH_LIMIT	20000
+
+/* The first date after (or before) start which matches m. */
+static BOOL
+_search(UCalendar *cal, const GSMatch *m, UDate start, UDate *result,
+  BOOL *exact)
+{
+  BOOL		mayMiss;
+  BOOL		pinned;
+  int32_t	jd;
+  int32_t	monthChecked = 0;
+  int32_t	eraMax;
+  UErrorCode	err = U_ZERO_ERROR;
+  GSDay		d;
+  GSDay		prev;
+  int		n;
+
+  mayMiss = (m->policy != GSMatchStrictly && m->day != UNDEF
+    && m->weekday == UNDEF && m->weekdayOrdinal == UNDEF
+    && m->weekOfMonth == UNDEF && m->weekOfYear == UNDEF
+    && m->yearForWeekOfYear == UNDEF);
+  pinned = (m->day != UNDEF || m->weekday != UNDEF);
+  eraMax = ucal_getLimit(cal, UCAL_ERA, UCAL_MAXIMUM, &err);
+  jd = _julianDay(cal, start);
+  for (n = 0; n < GS_SEARCH_LIMIT; n++)
+    {
+      if (!m->hasDay)
+        {
+          if (_matchOnDay(cal, m, jd, start, result, exact))
+            {
+              return YES;
+            }
+          jd += m->backwards ? -1 : 1;
+          continue;
+        }
+
+      _day(cal, jd, &d);
+      if (mayMiss && d.jd - d.day != monthChecked)
+        {
+          monthChecked = d.jd - d.day;
+          if (m->day > d.monthLength && _monthMatches(m, &d))
+            {
+              UDate	udate = _missingDay(cal, m, &d);
+
+              if (_beyond(m, udate, start))
+                {
+                  *result = udate;
+                  *exact = NO;
+                  return YES;
+                }
+            }
+        }
+      if (!_dayMatches(m, &d))
+        {
+          /* Years only go one way in a calendar of one era. */
+          if (m->year != UNDEF && eraMax <= 1 && d.era == 1
+            && !MISMATCH(era, 1)
+            && (m->backwards ? d.year < m->year : d.year > m->year))
+            {
+              return NO;
+            }
+          jd = _skip(m, &d);
+          continue;
+        }
+      if (!pinned)
+        {
+          _day(cal, jd - 1, &prev);
+          if (_dayMatches(m, &prev))
+            {
+              jd += m->backwards ? -1 : 1;
+              continue;
+            }
+        }
+      if (_matchOnDay(cal, m, jd, start, result, exact))
+        {
+          return YES;
+        }
+      jd += m->backwards ? -1 : 1;
+    }
+  return NO;
 }
 
 /* Whether the day jd is (at least partly) in a weekend. */
@@ -1715,6 +2081,183 @@ toUnitGranularity: (NSCalendarUnit)unit
 
   [comps setValue: value forComponent: unit];
   return [self dateByAddingComponents: comps toDate: date options: options];
+}
+
+- (NSDate*) _nextDateAfterDate: (NSDate*)date
+            matchingComponents: (NSDateComponents*)comps
+                       options: (NSCalendarOptions)options
+                          keep: (NSDate*)keep
+                         exact: (BOOL*)exact
+{
+#if GS_USE_ICU == 1
+  UErrorCode	err = U_ZERO_ERROR;
+  UCalendar	*cal;
+  GSMatch	m;
+  UDate		result;
+  BOOL		found;
+
+  if (!_setUpMatch(&m, comps, options))
+    {
+      return nil;
+    }
+  m.firstWeekday = (int32_t)my->firstWeekday;
+  cal = ucal_clone(my->cal, &err);
+  if (U_FAILURE(err))
+    {
+      return nil;
+    }
+  ucal_setMillis(cal, _udate(keep), &err);
+  m.keepHour = ucal_get(cal, UCAL_HOUR_OF_DAY, &err);
+  m.keepMinute = ucal_get(cal, UCAL_MINUTE, &err);
+  m.keepSecond = ucal_get(cal, UCAL_SECOND, &err);
+  found = _search(cal, &m, [date timeIntervalSince1970] * SECOND_TO_MILLI,
+    &result, exact);
+  ucal_close(cal);
+  if (!found)
+    {
+      return nil;
+    }
+  return [NSDate dateWithTimeIntervalSince1970: result / SECOND_TO_MILLI];
+#else
+  return nil;
+#endif
+}
+
+- (void) enumerateDatesStartingAfterDate: (NSDate*)start
+                      matchingComponents: (NSDateComponents*)comps
+                                 options: (NSCalendarOptions)opts
+                              usingBlock: (GSCalendarEnumerationBlock)block
+{
+  NSDate	*date = RETAIN(start);
+  BOOL		stop = NO;
+
+  while (stop == NO)
+    {
+      NSAutoreleasePool	*pool = [NSAutoreleasePool new];
+      BOOL		exact = NO;
+      NSDate		*next;
+
+      next = [self _nextDateAfterDate: date
+                   matchingComponents: comps
+                              options: opts
+                                 keep: start
+                                exact: &exact];
+      if (next == nil)
+        {
+          stop = YES;
+        }
+      else
+        {
+          CALL_BLOCK(block, next, exact, &stop);
+          ASSIGN(date, next);
+        }
+      [pool drain];
+    }
+  RELEASE(date);
+}
+
+- (NSDate*) nextDateAfterDate: (NSDate*)date
+           matchingComponents: (NSDateComponents*)comps
+                      options: (NSCalendarOptions)options
+{
+  BOOL	exact;
+
+  return [self _nextDateAfterDate: date
+               matchingComponents: comps
+                          options: options
+                             keep: date
+                            exact: &exact];
+}
+
+- (NSDate*) nextDateAfterDate: (NSDate*)date
+                 matchingUnit: (NSCalendarUnit)unit
+                        value: (NSInteger)value
+                      options: (NSCalendarOptions)options
+{
+  NSDateComponents	*comps = AUTORELEASE([NSDateComponents new]);
+
+  [comps setValue: value forComponent: unit];
+  return [self nextDateAfterDate: date
+              matchingComponents: comps
+                         options: options];
+}
+
+- (NSDate*) nextDateAfterDate: (NSDate*)date
+                 matchingHour: (NSInteger)hourValue
+                       minute: (NSInteger)minuteValue
+                       second: (NSInteger)secondValue
+                      options: (NSCalendarOptions)options
+{
+  NSDateComponents	*comps = AUTORELEASE([NSDateComponents new]);
+
+  [comps setHour: hourValue];
+  [comps setMinute: minuteValue];
+  [comps setSecond: secondValue];
+  return [self nextDateAfterDate: date
+              matchingComponents: comps
+                         options: options];
+}
+
+- (NSDate*) dateBySettingUnit: (NSCalendarUnit)unit
+                        value: (NSInteger)v
+                       ofDate: (NSDate*)date
+                      options: (NSCalendarOptions)opts
+{
+  if ([self component: unit fromDate: date] == v)
+    {
+      return date;
+    }
+  return [self nextDateAfterDate: date
+                    matchingUnit: unit
+                           value: v
+                         options: opts];
+}
+
+- (NSDate*) dateBySettingHour: (NSInteger)h
+                       minute: (NSInteger)m
+                       second: (NSInteger)s
+                       ofDate: (NSDate*)date
+                      options: (NSCalendarOptions)opts
+{
+  NSDate	*start = [self startOfDayForDate: date];
+
+  if (start == nil || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59)
+    {
+      return nil;
+    }
+  opts = (opts & (NSCalendarMatchStrictly | NSCalendarMatchLast))
+    | (opts & NSCalendarMatchStrictly ? 0 : NSCalendarMatchNextTime);
+  return [self nextDateAfterDate: [start dateByAddingTimeInterval: -0.001]
+                    matchingHour: h
+                          minute: m
+                          second: s
+                         options: opts];
+}
+
+- (BOOL) date: (NSDate*)date matchesComponents: (NSDateComponents*)components
+{
+  NSCalendarUnit	units = NSCalendarUnitEra | NSCalendarUnitYear
+    | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour
+    | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitWeekday
+    | NSCalendarUnitWeekdayOrdinal | NSCalendarUnitQuarter
+    | NSCalendarUnitWeekOfMonth | NSCalendarUnitWeekOfYear
+    | NSCalendarUnitYearForWeekOfYear | NSCalendarUnitNanosecond;
+  NSDateComponents	*comps = [self components: units fromDate: date];
+  NSCalendarUnit	u;
+
+  for (u = 1; u <= units; u <<= 1)
+    {
+      if (units & u)
+        {
+          NSInteger	v = [components valueForComponent: u];
+
+          if (v != NSDateComponentUndefined && v != [comps valueForComponent: u])
+            {
+              return NO;
+            }
+        }
+    }
+  return YES;
 }
 
 - (void) getEra: (NSInteger*)eraValuePointer
