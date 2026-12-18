@@ -102,7 +102,7 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
 {
   xmlDtdPtr	parsed;
   NSXMLDTD	*dtd;
-  NSXMLDTDNode	*node = nil;
+  NSXMLDTDNode	*declaration = nil;
 
   RELEASE(self);
   parsed = GSXMLParseDTD([string dataUsingEncoding: NSUTF8StringEncoding]);
@@ -113,14 +113,14 @@ GS_PRIVATE_INTERNAL(NSXMLDTDNode)
   dtd = [[NSXMLDTD alloc] init];
   GSXMLCopyDeclarations(parsed, [dtd _node]);
   GSXMLAddNotationNodes([dtd _node], parsed);
-  xmlFreeDtd(parsed);
+  GSXMLFreeDTD(parsed);
   if ([dtd childCount] > 0)
     {
-      node = (NSXMLDTDNode*)RETAIN([dtd childAtIndex: 0]);
-      [node detach];
+      declaration = (NSXMLDTDNode*)RETAIN([dtd childAtIndex: 0]);
+      [declaration detach];
     }
   RELEASE(dtd);
-  return node;
+  return declaration;
 }
 
 - (BOOL) isExternal

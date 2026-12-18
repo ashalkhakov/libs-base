@@ -1,0 +1,2 @@
+ADDITIONAL_OBJCFLAGS += $(shell pkg-config --cflags libxml-2.0 2>/dev/null)
+ADDITIONAL_TOOL_LIBS += $(shell pkg-config --libs libxml-2.0 2>/dev/null)

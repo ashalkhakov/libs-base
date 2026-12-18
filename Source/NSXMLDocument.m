@@ -187,50 +187,6 @@ parserError(xmlErrorPtr err, NSString *fallback)
 			   forKey: NSLocalizedDescriptionKey]];
 }
 
-static void
-joinParsedText(xmlNodePtr node, BOOL preserveCDATA)
-{
-  xmlNodePtr	cur = node->children;
-
-  while (cur != NULL)
-    {
-      xmlNodePtr	next = cur->next;
-
-      if (cur->type == XML_ENTITY_REF_NODE)
-	{
-	  xmlChar	*content = xmlNodeGetContent(cur);
-	  xmlNodePtr	text = xmlNewDocText(cur->doc,
-	    (content == NULL) ? (const xmlChar *)"" : content);
-
-	  if (content != NULL)
-	    {
-	      xmlFree(content);
-	    }
-	  xmlReplaceNode(cur, text);
-	  xmlFreeNode(cur);
-	  cur = text;
-	}
-      if ((cur->type == XML_TEXT_NODE || cur->type == XML_CDATA_SECTION_NODE)
-	&& (cur->content == NULL || *cur->content == 0))
-	{
-	  xmlUnlinkNode(cur);
-	  xmlFreeNode(cur);
-	}
-      else if (cur->type == XML_TEXT_NODE && cur->prev != NULL
-	&& cur->prev->type == XML_TEXT_NODE)
-	{
-	  xmlNodeAddContent(cur->prev, cur->content);
-	  xmlUnlinkNode(cur);
-	  xmlFreeNode(cur);
-	}
-      else if (cur->type == XML_ELEMENT_NODE)
-	{
-	  joinParsedText(cur, preserveCDATA);
-	}
-      cur = next;
-    }
-}
-
 static NSStringEncoding
 encodingOf(NSString *charset)
 {
@@ -389,7 +345,7 @@ encodingOf(NSString *charset)
           return nil;
 	}
       xmlFreeParserCtxt(ctxt);
-      joinParsedText((xmlNodePtr)doc, (mask & NSXMLNodePreserveCDATA) ? YES : NO);
+      GSXMLJoinParsedText((xmlNodePtr)doc);
 
       if (doc->encoding == NULL)
         {

@@ -31,27 +31,6 @@
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLElement)
 
-/* The placeholder for prefix declared at node or an ancestor: a namespace
- * with that prefix and no href, which xmlSearchNs() passes over.
- */
-static xmlNsPtr
-searchPlaceholderNs(xmlNodePtr node, const xmlChar *prefix)
-{
-  for (; node != NULL && node->type == XML_ELEMENT_NODE; node = node->parent)
-    {
-      xmlNsPtr	cur;
-
-      for (cur = node->nsDef; cur != NULL; cur = cur->next)
-	{
-	  if (NULL == cur->href && xmlStrEqual(cur->prefix, prefix))
-	    {
-	      return cur;
-	    }
-	}
-    }
-  return NULL;
-}
-
 static BOOL
 sameURI(NSString *a, NSString *b)
 {
@@ -256,8 +235,7 @@ uriForPrefix(NSXMLElement *element, NSString *prefix)
 {
   xmlNodePtr	theNode = internal->node.node;
   xmlAttrPtr	attr = (xmlAttrPtr)[attribute _node];
-  xmlAttrPtr	oldAttr;
-  xmlDocPtr	own = NULL;
+  BOOL		keep;
   NSString	*aName;
   NSXMLNode	*old;
   NSUInteger	place = NSNotFound;
@@ -308,182 +286,14 @@ uriForPrefix(NSXMLElement *element, NSString *prefix)
       [old detach];
     }
 
-  if (attr->ns != NULL)
+  keep = (GSIVar(attribute, hasURI) && attr->ns != NULL
+    && (attr->ns->prefix == NULL || *attr->ns->prefix == 0)) ? YES : NO;
+  if (NO == GSXMLAddAttribute(theNode, attr, keep, place,
+    &GSIVar(attribute, detached)))
     {
-      xmlNsPtr	ns = attr->ns;
-      xmlDocPtr	tmp = attr->doc;
-      BOOL 	resolved = NO;
-      BOOL	keep = (GSIVar(attribute, hasURI)
-	&& (ns->prefix == NULL || *ns->prefix == 0)) ? YES : NO;
-    
-      if (ns->href == NULL)
-        {
-          xmlNsPtr newNs = GSXMLScopeNs(theNode, ns->prefix);
-          
-          if (NULL == newNs)
-            {
-              newNs = searchPlaceholderNs(theNode, ns->prefix);
-            }
-          if (newNs != NULL)
-            {
-              ns = newNs;
-              attr->ns = ns;
-              resolved = YES;
-            }
-        }
-      else if (NO == keep)
-        {
-          xmlNsPtr newNs = xmlSearchNsByHref(theNode->doc, theNode, ns->href);
-          
-          if (newNs != NULL)
-            {
-              ns = newNs;
-              attr->ns = ns;
-              resolved = YES;
-            }
-        }
-      
-      if (!resolved && (tmp != NULL))
-        {
-          xmlNsPtr cur = tmp->oldNs;
-          xmlNsPtr last = NULL;
-          xmlNsPtr oldNs1;
-
-          // Need to transfer the namespace to the new tree
-          // Unlink in old
-          while (cur)
-            {
-              if (cur == ns)
-                {
-                  if (last == NULL)
-                    {
-                      tmp->oldNs = NULL;
-                    }
-                  else
-                    {
-                      last->next = cur->next;
-                    }
-                  cur->next = NULL;
-                  break;
-                }
-              last = cur;
-              cur = cur->next;
-            }
-
-          // Insert in new
-          ensure_oldNs(theNode);
-          oldNs1 = theNode->doc->oldNs;
-          while (oldNs1)
-            {
-              if (oldNs1->next == NULL)
-                {
-                  oldNs1->next = cur;
-                  break;
-                }
-              oldNs1 = oldNs1->next;
-            }
-        }
-
-#if LIBXML_VERSION >= 20620
-      /* Adoption finds a namespace by its href, so it would declare a
-       * placeholder that is already in scope again, under a made-up
-       * prefix.  Such a one is kept out of the adoption.
-       */
-      if ((resolved && NULL == ns->href) || keep)
-        {
-          attr->ns = NULL;
-        }
-      if (xmlDOMWrapAdoptNode(NULL, attr->doc, (xmlNodePtr)attr,
-        theNode->doc, theNode, 0) != 0)
-        {
-          /* The failed adoption set attr->doc but left the value nodes.  */
-          attr->doc = tmp;
-          xmlSetTreeDoc((xmlNodePtr)attr, theNode->doc);
-        }
-      if ((resolved && NULL == ns->href) || keep)
-        {
-          attr->ns = ns;
-        }
-#else
-      xmlSetTreeDoc((xmlNodePtr)attr, theNode->doc);
-#endif
-      GSXMLKeepPlaceholders((xmlNodePtr)attr, tmp, theNode->doc, NO);
-      if (tmp == GSIVar(attribute, detached))
-        {
-          GSIVar(attribute, detached) = 0;
-        }
-      xmlFreeDoc(tmp);
-
-      oldAttr = xmlHasNsProp(theNode, attr->name, ns->href);
+      return;
     }
-  else
-    {
-      if (attr->doc != NULL && attr->doc == GSIVar(attribute, detached))
-        {
-          own = attr->doc;
-        }
-      oldAttr = xmlHasProp(theNode, attr->name);
-    }
-
-  if (NULL != oldAttr)
-    {
-      /*
-       * As per Cocoa documentation, we only add the attribute if it's not
-       * already set. xmlHasProp() also looks at the DTD for default attributes
-       * and we need  to make sure that we only bail out here on #FIXED
-       * attributes.
-       */
-
-      // Do not replace plain attributes.
-      if (XML_ATTRIBUTE_NODE == oldAttr->type)
-	{
-	  return;
-	}
-      else if (XML_ATTRIBUTE_DECL == oldAttr->type)
-	{
-	  // If the attribute is from a DTD, do not replace it if it's #FIXED
-	  xmlAttributePtr attrDecl = (xmlAttributePtr)oldAttr;
-	  if (XML_ATTRIBUTE_FIXED == attrDecl->def)
-	    {
-	      return;
-	    }
-	}
-    }
-  xmlAddChild(theNode, (xmlNodePtr)attr);
   internal->attributesAdded = YES;
-  if (place != NSNotFound && attr->parent == theNode)
-    {
-      xmlAttrPtr	*link = &theNode->properties;
-
-      while (*link != attr)
-	{
-	  link = &(*link)->next;
-	}
-      *link = attr->next;
-      if (attr->next != NULL)
-	{
-	  attr->next->prev = attr->prev;
-	}
-      attr->next = NULL;
-      attr->prev = NULL;
-      link = &theNode->properties;
-      while (place-- > 0 && *link != NULL)
-	{
-	  attr->prev = *link;
-	  link = &(*link)->next;
-	}
-      attr->next = *link;
-      if (*link != NULL)
-	{
-	  (*link)->prev = attr;
-	}
-      *link = attr;
-    }
-  if (own != NULL && own != attr->doc)
-    {
-      GSIVar(attribute, detached) = 0;
-      xmlFreeDoc(own);
-    }
   [self _addSubNode: attribute];
 }
 
@@ -619,25 +429,6 @@ uriForPrefix(NSXMLElement *element, NSString *prefix)
   return nil;
 }
 
-static BOOL
-isDefaultPrefix(const xmlChar *prefix)
-{
-  return (prefix == NULL || *prefix == 0) ? YES : NO;
-}
-
-static BOOL
-prefixesMatch(const xmlChar *a, const xmlChar *b)
-{
-  if (isDefaultPrefix(a) || isDefaultPrefix(b))
-    {
-      return (isDefaultPrefix(a) && isDefaultPrefix(b)) ? YES : NO;
-    }
-  return xmlStrEqual(a, b) ? YES : NO;
-}
-
-static void
-rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to);
-
 static NSXMLNode *
 namespaceObject(NSXMLElement *element, xmlNsPtr ns)
 {
@@ -697,7 +488,7 @@ releaseNamespace(NSXMLElement *element, xmlNsPtr ns)
   ns = (xmlNsPtr)[aNamespace _node];
   for (link = &theNode->nsDef; *link != NULL; link = &(*link)->next)
     {
-      if (prefixesMatch((*link)->prefix, ns->prefix))
+      if (GSXMLSamePrefix((*link)->prefix, ns->prefix))
 	{
 	  break;
 	}
@@ -712,7 +503,7 @@ releaseNamespace(NSXMLElement *element, xmlNsPtr ns)
 	}
       ns->next = old->next;
       *link = ns;
-      rebind_ns(theNode, old, ns);
+      GSXMLRebindNs(theNode, old, ns);
       releaseNamespace(self, old);
     }
   else
@@ -723,64 +514,13 @@ releaseNamespace(NSXMLElement *element, xmlNsPtr ns)
   [aNamespace _setNamespaceParent: self];
   [self _addSubNode: aNamespace];
 
-  if (theNode->ns == NULL && isDefaultPrefix(ns->prefix)
+  if (theNode->ns == NULL && (ns->prefix == NULL || *ns->prefix == 0)
     && NO == internal->hasURI)
     {
       theNode->ns = ns;
     }
   cleanup_namespaces(theNode, ns);
   GSXMLBindWaiting(theNode, ns);
-}
-
-/* The declaration in scope above node, else a placeholder in the document. */
-static xmlNsPtr
-replacement_ns(xmlNodePtr node, xmlNsPtr ns)
-{
-  xmlNsPtr      found;
-
-  found = GSXMLScopeNs(node->parent, ns->prefix);
-  if (found != NULL && xmlStrEqual(found->href, ns->href))
-    {
-      return found;
-    }
-  if (node->doc == NULL || xmlSearchNs(node->doc, node, (const xmlChar *)"xml") == NULL)
-    {
-      return NULL;
-    }
-  for (found = node->doc->oldNs; found != NULL; found = found->next)
-    {
-      if (xmlStrEqual(found->prefix, ns->prefix) && xmlStrEqual(found->href, ns->href))
-        {
-          return found;
-        }
-    }
-  found = xmlNewNs(NULL, ns->href, ns->prefix);
-  found->next = node->doc->oldNs->next;
-  node->doc->oldNs->next = found;
-  return found;
-}
-
-/* Point the tree's users of one namespace at another. */
-static void
-rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
-{
-  if ((node->type == XML_ELEMENT_NODE || node->type == XML_ATTRIBUTE_NODE) && node->ns == from)
-    {
-      node->ns = to;
-    }
-  if (node->type == XML_ELEMENT_NODE)
-    {
-      xmlNodePtr        child;
-
-      for (child = (xmlNodePtr)node->properties; child != NULL; child = child->next)
-        {
-          rebind_ns(child, from, to);
-        }
-      for (child = node->children; child != NULL; child = child->next)
-        {
-          rebind_ns(child, from, to);
-        }
-    }
 }
 
 - (void) removeNamespaceForPrefix: (NSString*)name
@@ -793,11 +533,11 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
     {
       xmlNsPtr	cur = *link;
 
-      if (cur->href != NULL && prefixesMatch(cur->prefix, prefix))
+      if (cur->href != NULL && GSXMLSamePrefix(cur->prefix, prefix))
 	{
 	  *link = cur->next;
 	  cur->next = NULL;
-	  rebind_ns(theNode, cur, replacement_ns(theNode, cur));
+	  GSXMLRebindNs(theNode, cur, GSXMLReplacementNs(theNode, cur));
 	  releaseNamespace(self, cur);
 	  return;
 	}
@@ -816,7 +556,7 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
 
       theNode->nsDef = cur->next;
       cur->next = NULL;
-      rebind_ns(theNode, cur, replacement_ns(theNode, cur));
+      GSXMLRebindNs(theNode, cur, GSXMLReplacementNs(theNode, cur));
       releaseNamespace(self, cur);
     }
   en = [namespaces objectEnumerator];
@@ -857,7 +597,7 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
     }
   for (cur = internal->node.node->nsDef; cur != NULL; cur = cur->next)
     {
-      if (cur->href != NULL && prefixesMatch(cur->prefix, prefix))
+      if (cur->href != NULL && GSXMLSamePrefix(cur->prefix, prefix))
 	{
 	  return namespaceObject(self, cur);
 	}
@@ -868,15 +608,15 @@ rebind_ns(xmlNodePtr node, xmlNsPtr from, xmlNsPtr to)
 - (NSXMLNode*) resolveNamespaceForName: (NSString*)name
 {
   NSString	*prefix = [[self class] prefixForName: name];
-  NSXMLNode	*node;
+  NSXMLNode	*scope;
 
   if ([prefix isEqualToString: @"xml"])
     {
       return [NSXMLNode predefinedNamespaceForPrefix: prefix];
     }
-  for (node = self; [node kind] == NSXMLElementKind; node = [node parent])
+  for (scope = self; [scope kind] == NSXMLElementKind; scope = [scope parent])
     {
-      NSXMLNode	*ns = [(NSXMLElement*)node namespaceForPrefix: prefix];
+      NSXMLNode	*ns = [(NSXMLElement*)scope namespaceForPrefix: prefix];
 
       if (ns != nil)
 	{

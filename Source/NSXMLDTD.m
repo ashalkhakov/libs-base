@@ -207,7 +207,7 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 	}
       GSXMLCopyDeclarations(parsed, internal->node.dtd);
       GSXMLAddNotationNodes(internal->node.dtd, parsed);
-      xmlFreeDtd(parsed);
+      GSXMLFreeDTD(parsed);
     }
   return self;
 }

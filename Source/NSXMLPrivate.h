@@ -68,17 +68,6 @@
  */
 #define	XMLSTRING(X)	((const unsigned char*)[X UTF8String])
 
-void cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
-xmlNsPtr GSXMLPlaceholderNs(xmlDocPtr doc, const xmlChar *prefix,
-  const xmlChar *href) GS_ATTRIB_PRIVATE;
-xmlNsPtr GSXMLDeclaredNs(xmlNodePtr node, const xmlChar *prefix) GS_ATTRIB_PRIVATE;
-xmlNsPtr GSXMLScopeNs(xmlNodePtr node, const xmlChar *prefix) GS_ATTRIB_PRIVATE;
-void GSXMLBindWaiting(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
-
-BOOL ensure_oldNs(xmlNodePtr node) GS_ATTRIB_PRIVATE;
-void GSXMLKeepPlaceholders(xmlNodePtr node, xmlDocPtr from, xmlDocPtr to,
-  BOOL siblings) GS_ATTRIB_PRIVATE;
-
 inline static unsigned char *XMLStringCopy(NSString *source)
 {
   if (source == nil)
@@ -236,24 +225,12 @@ union\
 
 #ifdef	HAVE_LIBXML
 
+#import "GSXMLTree.h"
+
 xmlDocPtr GSXMLNewOutputDocument(void) GS_ATTRIB_PRIVATE;
 void GSXMLOutputNode(NSXMLNode *node, xmlDocPtr doc, xmlNodePtr parent,
   NSUInteger options) GS_ATTRIB_PRIVATE;
 NSData *GSXMLSavedNode(xmlNodePtr node, const char *encoding) GS_ATTRIB_PRIVATE;
-NSString *GSXMLDeclarationString(xmlNodePtr declaration) GS_ATTRIB_PRIVATE;
-xmlNodePtr GSXMLAddDeclaration(xmlNodePtr src, xmlDtdPtr dtd,
-  xmlNodePtr before) GS_ATTRIB_PRIVATE;
-void GSXMLAddNotationNodes(xmlDtdPtr dtd, xmlDtdPtr from) GS_ATTRIB_PRIVATE;
-void GSXMLCopyDeclarations(xmlDtdPtr from, xmlDtdPtr to) GS_ATTRIB_PRIVATE;
-void GSXMLRemoveDeclaration(xmlNodePtr n) GS_ATTRIB_PRIVATE;
-void GSXMLFreeDocument(xmlDocPtr doc) GS_ATTRIB_PRIVATE;
-void GSXMLSetDeclarationType(xmlNodePtr n, int type) GS_ATTRIB_PRIVATE;
-void GSXMLSetDeclarationField(xmlNodePtr n, const xmlChar **field,
-  NSString *value) GS_ATTRIB_PRIVATE;
-void GSXMLFreeDTD(xmlDtdPtr dtd) GS_ATTRIB_PRIVATE;
-xmlDocPtr GSXMLNewHolder(const xmlChar *name, const xmlChar *publicID,
-  const xmlChar *systemID) GS_ATTRIB_PRIVATE;
-xmlDtdPtr GSXMLParseDTD(NSData *data) GS_ATTRIB_PRIVATE;
 
 // Private methods to manage libxml pointers...
 @interface NSXMLNode (Private)
