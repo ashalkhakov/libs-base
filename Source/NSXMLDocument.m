@@ -165,7 +165,7 @@ quietValidityMessage(void *userData, const char *message, ...)
 }
 
 static NSError *
-parserError(xmlErrorPtr err, NSString *fallback)
+parserError(const xmlError *err, NSString *fallback)
 {
   NSString	*message = fallback;
   NSInteger	code = 0;

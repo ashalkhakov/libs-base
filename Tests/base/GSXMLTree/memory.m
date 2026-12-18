@@ -57,28 +57,37 @@ int main()
   dtd = xmlCreateIntSubset(doc, X("r"), NULL, NULL);
   el = xmlAddElementDecl(NULL, dtd, X("e"), XML_ELEMENT_TYPE_EMPTY, NULL);
   xmlHashRemoveEntry2(dtd->elements, X("e"), NULL, NULL);
+  xmlFreeDoc(doc);
+  PASS(xmlMemBlocks() > base,
+    "freeUnhashed: xmlFreeDtd() frees no declaration its tables do not hold")
+  el->parent = NULL;
+  el->doc = NULL;
+  table = xmlHashCreate(1);
+  xmlHashAddEntry(table, X("x"), el);
+  xmlFreeElementTable(table);
+  PASS(xmlMemBlocks() == base,
+    "freeTableEntry: freeing a table of one declaration frees it")
+
+  doc = xmlNewDoc(X("1.0"));
+  dtd = xmlCreateIntSubset(doc, X("r"), NULL, NULL);
   n = (xmlEntityPtr)xmlMalloc(sizeof(xmlEntity));
   memset(n, 0, sizeof(xmlEntity));
   n->type = XML_NOTATION_NODE;
   n->name = xmlStrdup(X("n"));
   n->parent = dtd;
-  n->prev = (xmlNodePtr)el;
-  el->next = (xmlNodePtr)n;
+  n->doc = doc;
+  dtd->children = (xmlNodePtr)n;
   dtd->last = (xmlNodePtr)n;
   xmlFreeDoc(doc);
+#if LIBXML_VERSION >= 21300
+  PASS(xmlMemBlocks() == base,
+    "freeUnhashed: xmlFreeDtd() frees a notation node among its children")
+#else
   PASS(xmlMemBlocks() > base,
-    "freeUnhashed: xmlFreeDtd() frees no declaration its tables do not hold"
-    " and no notation node")
-  el->parent = NULL;
-  el->doc = NULL;
-  el->next = NULL;
-  table = xmlHashCreate(1);
-  xmlHashAddEntry(table, X("x"), el);
-  xmlFreeElementTable(table);
+    "freeUnhashed: xmlFreeDtd() frees no notation node among its children")
   xmlFree((xmlChar *)n->name);
   xmlFree(n);
-  PASS(xmlMemBlocks() == base,
-    "freeTableEntry: freeing a table of one declaration frees it")
+#endif
 
   doc = xmlNewDoc(X("1.0"));
   doc->oldNs = (xmlNsPtr)xmlMalloc(sizeof(xmlNs));

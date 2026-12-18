@@ -188,7 +188,7 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 	{
 	  if (error != NULL)
 	    {
-	      xmlErrorPtr	err = xmlGetLastError();
+	      const xmlError	*err = xmlGetLastError();
 	      NSString		*message = @"unable to parse DTD";
 
 	      if (err != NULL && err->message != NULL)
