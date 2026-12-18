@@ -46,7 +46,8 @@ int main()
     "resolving entities replaces the references");
 
   [element setStringValue: @""];
-  PASS([element childCount] == 0, "an empty string value leaves no text node");
+  PASS([element childCount] == 1 && [[element stringValue] length] == 0,
+    "an empty string value leaves one empty text node");
 
 #endif
   END_SET("NSXMLNode string values are text")

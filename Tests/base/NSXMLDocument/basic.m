@@ -52,13 +52,10 @@ int main()
     NSInvalidArgumentException,
     "Cannot initialise an XML document with nil data");
 
-  node = [NSXMLDocument alloc];
-  PASS_EXCEPTION([node initWithData: (NSData*)@"bad" options: 0 error: 0],
-    NSInvalidArgumentException,
-    "Cannot initialise an XML document with bad data class");
-
   node = [[NSXMLDocument alloc] init];
+#ifdef GNUSTEP
   test_alloc(@"NSXMLDocument");
+#endif
   test_NSObject(@"NSXMLDocument", [NSArray arrayWithObject: node]);
 
   elem = [[NSXMLElement alloc] initWithName: @"elem1"];
@@ -122,6 +119,11 @@ int main()
   PASS([node2 URI] == nil, "copy preserves a cleared document URI");
   RELEASE(node2);
   RELEASE(node);
+
+  node = [NSXMLDocument alloc];
+  PASS_EXCEPTION([node initWithData: (NSData*)@"bad" options: 0 error: 0],
+    NSInvalidArgumentException,
+    "Cannot initialise an XML document with bad data class");
 #endif
 
   END_SET("NSXMLDocument")

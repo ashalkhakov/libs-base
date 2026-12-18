@@ -199,6 +199,7 @@ GSStream.m \
 GSString.m \
 GSTimSort.m \
 GSTLS.m \
+GSXMLTree.m \
 GSValue.m \
 GSSocksParser/GSSocksParser.m \
 GSSocksParser/GSSocksParserPrivate.m \

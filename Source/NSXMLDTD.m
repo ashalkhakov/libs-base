@@ -28,6 +28,8 @@
 #define GSInternal	NSXMLDTDInternal
 
 #import "NSXMLPrivate.h"
+#import "Foundation/NSXMLParser.h"
+#import "Foundation/NSCharacterSet.h"
 #import "GSInternal.h"
 GS_PRIVATE_INTERNAL(NSXMLDTD)
 
@@ -35,8 +37,19 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 
 + (NSXMLDTDNode*) predefinedEntityDeclarationForName: (NSString*)name
 {
-  xmlEntityPtr node = xmlGetPredefinedEntity(XMLSTRING(name));
-  return (NSXMLDTDNode*)[self _objectForNode: (xmlNodePtr)node];
+  xmlEntityPtr	predefined = xmlGetPredefinedEntity(XMLSTRING(name));
+  NSXMLDTDNode	*node;
+
+  if (predefined == NULL)
+    {
+      return nil;
+    }
+  node = AUTORELEASE([[NSXMLDTDNode alloc]
+    initWithKind: NSXMLEntityDeclarationKind]);
+  [node setName: name];
+  [node setDTDKind: NSXMLEntityPredefined];
+  [node setStringValue: StringFromXMLStringPtr(predefined->content)];
+  return node;
 }
 
 - (void) dealloc
@@ -169,25 +182,33 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 {
   if ((self = [self initWithKind: NSXMLDTDKind options: mask]) != nil)
     {
-      NSXMLDocument *tempDoc = 
-	[[NSXMLDocument alloc] initWithData: data
-				    options: mask
-				      error: error];
-      if (tempDoc != nil)
+      xmlDtdPtr	parsed = GSXMLParseDTD(data);
+
+      if (parsed == NULL)
 	{
-	  NSEnumerator	*enumerator;
-	  NSXMLNode 	*child;
-
-	  enumerator = [[tempDoc children] objectEnumerator];
-	  while ((child = [enumerator nextObject]) != nil)
+	  if (error != NULL)
 	    {
-	      [child detach]; // detach from document.
-	      [self addChild: child];
-	    }
-	  RELEASE(tempDoc);
-	}
-    }
+	      const xmlError	*err = xmlGetLastError();
+	      NSString		*message = @"unable to parse DTD";
 
+	      if (err != NULL && err->message != NULL)
+		{
+		  message = [StringFromXMLStringPtr((const xmlChar *)
+		    err->message) stringByTrimmingCharactersInSet:
+		    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+		}
+	      *error = [NSError errorWithDomain: NSXMLParserErrorDomain
+		code: (err == NULL) ? 0 : err->code
+		userInfo: [NSDictionary dictionaryWithObject: message
+		  forKey: NSLocalizedDescriptionKey]];
+	    }
+	  DESTROY(self);
+	  return nil;
+	}
+      GSXMLCopyDeclarations(parsed, internal->node.dtd);
+      GSXMLAddNotationNodes(internal->node.dtd, parsed);
+      GSXMLFreeDTD(parsed);
+    }
   return self;
 }
 
@@ -226,7 +247,11 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
   NSAssert(NSXMLNamespaceKind != theKind, NSInvalidArgumentException);
   NSAssert(NSXMLTextKind != theKind, NSInvalidArgumentException);
 
-  [self _insertChild: child atIndex: index];
+  if ([child _moveToDTD: internal->node.dtd
+		 before: [self _childNodeAtIndex: index]])
+    {
+      [self _addSubNode: child];
+    }
 }
 
 - (void) insertChildren: (NSArray*)children atIndex: (NSUInteger)index
@@ -309,6 +334,10 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 {
   xmlDtd *theNode = internal->node.dtd;
 
+  if (theNode->ExternalID != NULL)
+    {
+      xmlFree((xmlChar *)theNode->ExternalID);
+    }
   theNode->ExternalID = XMLStringCopy(publicID); 
 }
 
@@ -316,6 +345,10 @@ GS_PRIVATE_INTERNAL(NSXMLDTD)
 {
   xmlDtd *theNode = internal->node.dtd;
 
+  if (theNode->SystemID != NULL)
+    {
+      xmlFree((xmlChar *)theNode->SystemID);
+    }
   theNode->SystemID = XMLStringCopy(systemID); 
 }
 

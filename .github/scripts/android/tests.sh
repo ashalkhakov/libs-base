@@ -72,7 +72,7 @@ adb shell 'echo device ready; id' </dev/null
 
 INC="-I$GS_BASE/Headers -I$TF -I$GS_PREFIX/include -I$GS_BASE/Tests/base \
  -I$GS_BASE/Headers/GNUstepBase -I$GS_BASE/Tests/base/GenericTests \
- -I$GS_DISPATCH_PREFIX/include"
+ -I$GS_PREFIX/include/libxml2 -I$GS_DISPATCH_PREFIX/include"
 LIBS="-L$GS_BASE/Source/obj -lgnustep-base -L$GS_PREFIX/lib -lobjc -lxml2 -lffi \
  -licuuc -licui18n -licudata -liconv -L$GS_DISPATCH_PREFIX/lib -ldispatch"
 FLAGS="-fobjc-runtime=gnustep-2.2 -fblocks -fexceptions -DGNUSTEP \

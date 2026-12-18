@@ -41,6 +41,8 @@
 #include <libxml/HTMLparser.h>
 #include <libxml/xmlmemory.h>
 #include <libxml/xmlsave.h>
+#include <libxml/xmlwriter.h>
+#include <libxml/c14n.h>
 #include <libxml/xpath.h>
 #include <libxml/xpathInternals.h>
 
@@ -66,38 +68,13 @@
  */
 #define	XMLSTRING(X)	((const unsigned char*)[X UTF8String])
 
-void cleanup_namespaces(xmlNodePtr node, xmlNsPtr ns) GS_ATTRIB_PRIVATE;
-BOOL ensure_oldNs(xmlNodePtr node) GS_ATTRIB_PRIVATE;
-
 inline static unsigned char *XMLStringCopy(NSString *source)
 {
-  char *xmlstr;
-  unsigned int len;
-
-  if (source == NULL)
-  {
-      return NULL;
-  }
-
-  len = [source maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
-  if (len == 0)
+  if (source == nil)
     {
       return NULL;
     }
-
-  xmlstr = malloc(len);
-  if (xmlstr == NULL)
-    {
-      return NULL;
-    }
-
-  if (![source getCString:xmlstr maxLength:len encoding:NSUTF8StringEncoding])
-    {
-      free(xmlstr);
-      return NULL;
-    }
-
-  return (unsigned char *)xmlstr;
+  return xmlStrdup((const xmlChar *)[source UTF8String]);
 }
 
 inline static NSString*
@@ -182,6 +159,8 @@ union\
   id              	objectValue; \
   NSMutableArray 	*subNodes; \
   xmlDoc		*detached; \
+  BOOL			hasURI; \
+  NSXMLNode		*nsParent; \
 
 
 /* When using the non-fragile ABI, the instance variables are exposed to the
@@ -225,7 +204,9 @@ union\
  * This macro needs to be defined before the NSXMLElement.h header
  * is imported and before GSInternal.h is imported.
  */
-#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS)
+#define GS_NSXMLElement_IVARS SUPERIVARS(GS_NSXMLNode_IVARS) \
+  BOOL		attributesAdded; \
+
 
 
 #import "Foundation/NSArray.h"
@@ -244,6 +225,13 @@ union\
 
 #ifdef	HAVE_LIBXML
 
+#import "GSXMLTree.h"
+
+xmlDocPtr GSXMLNewOutputDocument(void) GS_ATTRIB_PRIVATE;
+void GSXMLOutputNode(NSXMLNode *node, xmlDocPtr doc, xmlNodePtr parent,
+  NSUInteger options) GS_ATTRIB_PRIVATE;
+NSData *GSXMLSavedNode(xmlNodePtr node, const char *encoding) GS_ATTRIB_PRIVATE;
+
 // Private methods to manage libxml pointers...
 @interface NSXMLNode (Private)
 - (void *) _node;
@@ -255,6 +243,10 @@ union\
 - (xmlNodePtr) _childNodeAtIndex: (NSUInteger)index;
 - (void) _insertChild: (NSXMLNode*)child atIndex: (NSUInteger)index;
 - (void) _invalidate;
+- (NSString*) _XMLStringWithLibxmlOptions: (NSUInteger)theOptions;
+- (void) _setNamespaceParent: (NSXMLNode*)element;
+- (BOOL) _moveToDTD: (xmlDtdPtr)dtd before: (xmlNodePtr)before;
+- (void) _moveDTDToDocument: (xmlDocPtr)doc;
 @end
 
 #endif /* HAVE_LIBXML */
