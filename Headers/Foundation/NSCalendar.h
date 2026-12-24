@@ -63,7 +63,6 @@ GS_EXPORT NSString *const NSCalendarIdentifierIslamicUmmAlQura;
 #endif
 
 // NSCalendarOptions enum
-// These values are currently NOT supported in this NSCalendar implementation.
 #if OS_API_VERSION(MAC_OS_X_VERSION_10_9, GS_API_LATEST)
 typedef NSUInteger NSCalendarOptions;
 enum
@@ -529,6 +528,40 @@ toUnitGranularity: (NSCalendarUnit)unit;
                         value: (NSInteger)value
                        toDate: (NSDate *)date
                       options: (NSCalendarOptions)options;
+
+/** Returns the first date after date (or before it, with
+ * NSCalendarSearchBackwards) which matches comps.  Units smaller than the
+ * largest one set in comps and not set themselves take their smallest
+ * value.<br />
+ * With NSCalendarMatchStrictly the search goes on until an exact match.
+ * Otherwise, where the match does not exist (a day of the month the month
+ * does not have, a time skipped by a daylight saving change), the result
+ * is the next moment which exists (NSCalendarMatchNextTime), or the next
+ * or previous existing value of the missing unit with the smaller units
+ * kept (NSCalendarMatchNextTimePreservingSmallerUnits,
+ * NSCalendarMatchPreviousTimePreservingSmallerUnits).  Of two matching
+ * times, the first is returned, or the last with NSCalendarMatchLast.
+ */
+- (NSDate *) nextDateAfterDate: (NSDate *)date
+            matchingComponents: (NSDateComponents *)comps
+                       options: (NSCalendarOptions)options;
+
+/** Returns the first date after date matching a single unit's value.
+ */
+- (NSDate *) nextDateAfterDate: (NSDate *)date
+                  matchingUnit: (NSCalendarUnit)unit
+                         value: (NSInteger)value
+                       options: (NSCalendarOptions)options;
+
+/** Returns the first date after date with the given time of day;
+ * NSDateComponentUndefined leaves a value unset.
+ */
+- (NSDate *) nextDateAfterDate: (NSDate *)date
+                  matchingHour: (NSInteger)hourValue
+                        minute: (NSInteger)minuteValue
+                        second: (NSInteger)secondValue
+                       options: (NSCalendarOptions)options;
+
 #endif
 
 @end
