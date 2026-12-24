@@ -1,6 +1,7 @@
 /*
- * nextDate.m - the 10.9 searches of NSCalendar: the three
- * nextDateAfterDate:... methods.
+ * nextDate.m - the 10.9 searches of NSCalendar: nextDateAfterDate:...,
+ * enumerateDatesStartingAfterDate:..., dateBySettingUnit:...,
+ * dateBySettingHour:... and date:matchesComponents:.
  *
  * Every expected date is what macOS 15 returns for the same call, with the
  * same calendar (Gregorian, first weekday Sunday, one day in the first
@@ -16,6 +17,10 @@
 #define	NSCALENDAR_SUPPORTED	GS_USE_ICU
 #else
 #define	NSCALENDAR_SUPPORTED	1 /* Assume Apple support */
+#endif
+
+#ifndef __has_feature
+#define __has_feature(x) 0
 #endif
 
 #define	X	NSDateComponentUndefined
@@ -791,6 +796,39 @@ static Search searches[] = {
     1714564800.0 /* 2024-05-01 12:00:00Z */ },
 };
 
+#if __has_feature(blocks)
+typedef struct {
+  double	date;
+  BOOL		exact;
+} Found;
+
+/* Collects the first count dates an enumeration finds. */
+static BOOL
+enumerated(double after, NSDateComponents *comps, NSUInteger options,
+  const Found *expected, int count)
+{
+  __block int	n = 0;
+  __block BOOL	ok = YES;
+
+  [cal enumerateDatesStartingAfterDate: D(after)
+		    matchingComponents: comps
+			       options: options
+			    usingBlock: ^(NSDate *date, BOOL exact, BOOL *stop)
+    {
+      if (n >= count || !is(date, expected[n].date)
+	|| exact != expected[n].exact)
+	{
+	  ok = NO;
+	}
+      if (++n >= count)
+	{
+	  *stop = YES;
+	}
+    }];
+  return ok && n == count;
+}
+#endif
+
 int main()
 {
   START_SET("NSCalendar 10.9 searches")
@@ -821,6 +859,89 @@ int main()
 			     options: NSCalendarMatchNextTime], 1710594000.0),
 	"a time zone in the components is not used by the search");
     }
+#if __has_feature(blocks)
+    {
+      Found	next[] = {
+	{ 1706677200.0, YES },	/* 2024-01-31 */
+	{ 1709269200.0, NO },	/* 2024-03-01, for 31 February */
+	{ 1711857600.0, YES },	/* 2024-03-31 */
+	{ 1714536000.0, NO },	/* 2024-05-01, for 31 April */
+	{ 1717128000.0, YES },	/* 2024-05-31 */
+	{ 1719806400.0, NO }	/* 2024-07-01, for 31 June */
+      };
+      Found	strict[] = {
+	{ 1706677200.0, YES },	/* 2024-01-31 */
+	{ 1711857600.0, YES },	/* 2024-03-31 */
+	{ 1717128000.0, YES },	/* 2024-05-31 */
+	{ 1722398400.0, YES }	/* 2024-07-31 */
+      };
+      Found	previous[] = {
+	{ 1706677200.0, YES },	/* 2024-01-31 */
+	{ 1709226000.0, NO },	/* 2024-02-29 12:00, the start's time */
+	{ 1711857600.0, YES },	/* 2024-03-31 */
+	{ 1714492800.0, NO }	/* 2024-04-30 12:00 */
+      };
+      Found	minutes[] = {
+	{ 1710048600.0, YES },	/* 00:30 EST */
+	{ 1710052200.0, YES },	/* 01:30 EST */
+	{ 1710055800.0, YES },	/* 03:30 EDT: 02:30 was skipped */
+	{ 1710059400.0, YES }	/* 04:30 EDT */
+      };
+      Found	back[] = {
+	{ 1710507600.0, YES },	/* 2024-03-15 09:00 */
+	{ 1710421200.0, YES },	/* 2024-03-14 09:00 */
+	{ 1710334800.0, YES }	/* 2024-03-13 09:00 */
+      };
+      Found	first[] = {
+	{ 1730611800.0, YES },	/* 2024-11-03 01:30 EDT */
+	{ 1730701800.0, YES },	/* 2024-11-04 01:30 EST */
+	{ 1730788200.0, YES }	/* 2024-11-05 01:30 EST */
+      };
+      Found	last[] = {
+	{ 1730615400.0, YES },	/* 2024-11-03 01:30 EST */
+	{ 1730701800.0, YES },
+	{ 1730788200.0, YES }
+      };
+
+      PASS(enumerated(1705338000.0, HMS(31, X, X, X),
+	NSCalendarMatchNextTime, next, 6),
+	"enumerating the 31st of each month gives the 1st after a short month");
+      PASS(enumerated(1705338000.0, HMS(31, X, X, X),
+	NSCalendarMatchStrictly, strict, 4),
+	"enumerating the 31st strictly passes over short months");
+      PASS(enumerated(1705338000.0, HMS(31, X, X, X),
+	NSCalendarMatchPreviousTimePreservingSmallerUnits, previous, 4),
+	"enumerating the 31st keeping smaller units gives the last day of a"
+	" short month at the starting time of day");
+      PASS(enumerated(1710046800.0, HMS(X, X, 30, X),
+	NSCalendarMatchNextTime, minutes, 4),
+	"enumerating minute 30 across a daylight saving gap");
+      PASS(enumerated(1710522000.0, HMS(X, 9, X, X),
+	NSCalendarMatchNextTime | NSCalendarSearchBackwards, back, 3),
+	"enumerating hour 9 backwards");
+      PASS(enumerated(1730563200.0, HMS(X, 1, 30, X),
+	NSCalendarMatchNextTime, first, 3),
+	"enumerating 01:30 over a repeated hour gives its first instance");
+      PASS(enumerated(1730563200.0, HMS(X, 1, 30, X),
+	NSCalendarMatchNextTime | NSCalendarMatchLast, last, 3),
+	"enumerating 01:30 with NSCalendarMatchLast gives its last instance");
+    }
+    {
+      __block int	calls = 0;
+      NSDateComponents	*c = HMS(30, X, X, X);
+
+      [c setMonth: 2];
+      [cal enumerateDatesStartingAfterDate: D(1709301600.0)
+			matchingComponents: c
+				   options: NSCalendarMatchStrictly
+			usingBlock: ^(NSDate *date, BOOL exact, BOOL *stop)
+	{
+	  calls++;
+	}];
+      PASS(calls == 0,
+	"an enumeration of a date which never exists calls nothing");
+    }
+#endif
 
     d = D(1710513930.0);	/* Friday 2024-03-15 10:45:30 EDT */
     PASS(is([cal nextDateAfterDate: d matchingUnit: NSCalendarUnitHour
@@ -845,6 +966,157 @@ int main()
     PASS(is([cal nextDateAfterDate: d matchingHour: 9 minute: X second: X
       options: NSCalendarMatchNextTime], 1710594000.0),
       "-nextDateAfterDate:matchingHour:minute:second:options: hour only");
+
+    {
+      struct { NSCalendarUnit unit; NSInteger value; double date;
+	double expected; const char *name; } sets[] = {
+	{ NSCalendarUnitHour, 9, 1710513930.0, 1710594000.0,
+	  "hour 9 of 10:45:30 is 09:00 the next day" },
+	{ NSCalendarUnitHour, 12, 1710513930.0, 1710518400.0,
+	  "hour 12 of 10:45:30 is 12:00" },
+	{ NSCalendarUnitHour, 10, 1710513930.0, 1710513930.0,
+	  "hour 10 of 10:45:30 leaves the date" },
+	{ NSCalendarUnitDay, 1, 1710513930.0, 1711944000.0,
+	  "day 1 is the next 1st" },
+	{ NSCalendarUnitDay, 20, 1710513930.0, 1710907200.0,
+	  "day 20 is the 20th of the month" },
+	{ NSCalendarUnitDay, 15, 1710513930.0, 1710513930.0,
+	  "day 15 of the 15th leaves the date" },
+	{ NSCalendarUnitMonth, 1, 1710513930.0, 1735707600.0,
+	  "month 1 is next January" },
+	{ NSCalendarUnitMonth, 6, 1710513930.0, 1717214400.0,
+	  "month 6 is 1 June" },
+	{ NSCalendarUnitYear, 2030, 1710513930.0, 1893474000.0,
+	  "year 2030 is 1 January 2030" },
+	{ NSCalendarUnitYear, 2000, 1710513930.0, NONE,
+	  "year 2000 is in the past" },
+	{ NSCalendarUnitMinute, 0, 1710513930.0, 1710514800.0,
+	  "minute 0 is the next hour" },
+	{ NSCalendarUnitSecond, 0, 1710513930.0, 1710513960.0,
+	  "second 0 is the next minute" },
+	{ NSCalendarUnitWeekday, 2, 1710513930.0, 1710734400.0,
+	  "weekday 2 is next Monday" },
+	{ NSCalendarUnitWeekday, 6, 1710513930.0, 1710513930.0,
+	  "weekday 6 of a Friday leaves the date" },
+	{ NSCalendarUnitNanosecond, 500000000, 1710513930.0, 1710513930.5,
+	  "nanosecond 500000000 is half a second later" },
+	{ NSCalendarUnitMonth, 3, 1710513930.25, 1710513930.25,
+	  "month 3 in March keeps a fraction of a second" },
+	{ NSCalendarUnitDay, 31, 1713189600.0, 1714536000.0,
+	  "day 31 in April is 1 May" },
+	{ NSCalendarUnitHour, 25, 1710513930.0, NONE,
+	  "hour 25 does not exist" }
+      };
+
+      for (i = 0; i < sizeof(sets) / sizeof(sets[0]); i++)
+	{
+	  PASS(is([cal dateBySettingUnit: sets[i].unit
+				   value: sets[i].value
+				  ofDate: D(sets[i].date)
+				 options: 0], sets[i].expected),
+	    "-dateBySettingUnit:value:ofDate:options: %s", sets[i].name);
+	}
+      PASS(is([cal dateBySettingUnit: NSCalendarUnitDay value: 31
+	ofDate: D(1713189600.0)
+	options: NSCalendarMatchPreviousTimePreservingSmallerUnits],
+	1714485600.0),
+	"-dateBySettingUnit:value:ofDate:options: day 31 in April keeping"
+	" smaller units is 30 April at the same time");
+    }
+
+    PASS(is([cal dateBySettingHour: 9 minute: 0 second: 0 ofDate: d
+      options: 0], 1710507600.0),
+      "-dateBySettingHour:minute:second:ofDate:options: an earlier time");
+    PASS(is([cal dateBySettingHour: 23 minute: 59 second: 59 ofDate: d
+      options: 0], 1710561599.0),
+      "-dateBySettingHour:minute:second:ofDate:options: a later time");
+    PASS(is([cal dateBySettingHour: 10 minute: 45 second: 30 ofDate: d
+      options: NSCalendarMatchStrictly], 1710513930.0),
+      "-dateBySettingHour:minute:second:ofDate:options: the same time");
+    PASS(is([cal dateBySettingHour: 24 minute: 0 second: 0 ofDate: d
+      options: 0], NONE),
+      "-dateBySettingHour:minute:second:ofDate:options: hour 24");
+    PASS(is([cal dateBySettingHour: 9 minute: 60 second: 0 ofDate: d
+      options: 0], NONE),
+      "-dateBySettingHour:minute:second:ofDate:options: minute 60");
+    PASS(is([cal dateBySettingHour: -1 minute: 0 second: 0 ofDate: d
+      options: 0], NONE),
+      "-dateBySettingHour:minute:second:ofDate:options: hour -1");
+    {
+      NSUInteger	opts[] = { 0, NSCalendarMatchNextTime,
+	NSCalendarMatchNextTimePreservingSmallerUnits,
+	NSCalendarMatchPreviousTimePreservingSmallerUnits };
+
+      for (i = 0; i < sizeof(opts) / sizeof(opts[0]); i++)
+	{
+	  PASS(is([cal dateBySettingHour: 2 minute: 30 second: 0
+	    ofDate: D(1710072000.0) options: opts[i]], 1710054000.0),
+	    "-dateBySettingHour:minute:second:ofDate:options: 02:30 on a day"
+	    " that skips it is 03:00 (options %lx)", (unsigned long)opts[i]);
+	  PASS(is([cal dateBySettingHour: 1 minute: 30 second: 0
+	    ofDate: D(1730635200.0) options: opts[i]], 1730611800.0),
+	    "-dateBySettingHour:minute:second:ofDate:options: 01:30 on a day"
+	    " that repeats it is the first (options %lx)",
+	    (unsigned long)opts[i]);
+	  PASS(is([cal dateBySettingHour: 1 minute: 30 second: 0
+	    ofDate: D(1730635200.0) options: opts[i] | NSCalendarMatchLast],
+	    1730615400.0),
+	    "-dateBySettingHour:minute:second:ofDate:options: 01:30 on a day"
+	    " that repeats it is the last with NSCalendarMatchLast (options %lx)",
+	    (unsigned long)opts[i]);
+	}
+      PASS(is([cal dateBySettingHour: 2 minute: 30 second: 0
+	ofDate: D(1710072000.0) options: NSCalendarMatchStrictly],
+	1710138600.0),
+	"-dateBySettingHour:minute:second:ofDate:options: 02:30 strictly on a"
+	" day that skips it is the next day's");
+    }
+    setup(@"America/Sao_Paulo");
+    PASS(is([cal dateBySettingHour: 0 minute: 0 second: 0
+      ofDate: D(1508079600.0) options: 0], 1508036400.0),
+      "-dateBySettingHour:minute:second:ofDate:options: midnight on a day"
+      " without one is its first moment");
+    PASS(is([cal dateBySettingUnit: NSCalendarUnitHour value: 0
+      ofDate: D(1508068800.0) options: 0], 1508119200.0),
+      "-dateBySettingUnit:value:ofDate:options: hour 0 after a day without"
+      " midnight is the next midnight");
+
+    setup(@"America/New_York");
+    {
+      NSDateComponents	*c;
+
+      PASS([cal date: d matchesComponents: HMS(15, 10, X, X)],
+	"-date:matchesComponents: day and hour");
+      PASS(![cal date: d matchesComponents: HMS(15, 11, X, X)],
+	"-date:matchesComponents: a different hour");
+      PASS([cal date: d matchesComponents: HMS(X, X, X, X)],
+	"-date:matchesComponents: no components");
+      c = HMS(X, X, X, X);
+      [c setWeekday: 6];
+      [c setWeekdayOrdinal: 3];
+      PASS([cal date: d matchesComponents: c],
+	"-date:matchesComponents: the third Friday");
+      [c setWeekdayOrdinal: 2];
+      PASS(![cal date: d matchesComponents: c],
+	"-date:matchesComponents: not the second Friday");
+      c = HMS(X, X, X, X);
+      [c setNanosecond: 0];
+      PASS([cal date: d matchesComponents: c],
+	"-date:matchesComponents: nanosecond 0");
+      c = HMS(X, X, X, X);
+      [c setQuarter: 1];
+      PASS([cal date: d matchesComponents: c],
+	"-date:matchesComponents: quarter");
+      c = HMS(X, 14, X, X);
+      [c setTimeZone: [NSTimeZone timeZoneWithName: @"UTC"]];
+      PASS(![cal date: d matchesComponents: c],
+	"-date:matchesComponents: ignores the components' time zone");
+      c = HMS(X, X, X, X);
+      [c setWeekOfYear: 11];
+      [c setYearForWeekOfYear: 2024];
+      PASS([cal date: d matchesComponents: c],
+	"-date:matchesComponents: week of year");
+    }
     RELEASE(cal);
   END_SET("NSCalendar 10.9 searches")
   return 0;

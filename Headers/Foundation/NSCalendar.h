@@ -30,6 +30,7 @@
 
 #include <Foundation/NSObject.h>
 #include <Foundation/NSGeometry.h>
+#import <GNUstepBase/GSBlocks.h>
 
 @class NSDate;
 @class NSCalendar;
@@ -249,6 +250,10 @@ GS_EXPORT_CLASS
 @end
 
 
+
+#if OS_API_VERSION(MAC_OS_X_VERSION_10_9, GS_API_LATEST)
+DEFINE_BLOCK_TYPE(GSCalendarEnumerationBlock, void, NSDate*, BOOL, BOOL*);
+#endif
 
 GS_EXPORT_CLASS
 @interface NSCalendar : NSObject <NSCoding, NSCopying>
@@ -529,6 +534,16 @@ toUnitGranularity: (NSCalendarUnit)unit;
                        toDate: (NSDate *)date
                       options: (NSCalendarOptions)options;
 
+/** Calls block with each date after start (or before it, with
+ * NSCalendarSearchBackwards) which matches comps, until the block sets
+ * its last argument to YES.  The options choose what is returned where
+ * no date matches exactly: see -nextDateAfterDate:matchingComponents:options:
+ */
+- (void) enumerateDatesStartingAfterDate: (NSDate *)start
+                      matchingComponents: (NSDateComponents *)comps
+                                 options: (NSCalendarOptions)opts
+                              usingBlock: (GSCalendarEnumerationBlock)block;
+
 /** Returns the first date after date (or before it, with
  * NSCalendarSearchBackwards) which matches comps.  Units smaller than the
  * largest one set in comps and not set themselves take their smallest
@@ -562,6 +577,27 @@ toUnitGranularity: (NSCalendarUnit)unit;
                         second: (NSInteger)secondValue
                        options: (NSCalendarOptions)options;
 
+/** Returns date with the given unit set to v: date itself when the unit
+ * already has that value, otherwise the next date which has it.
+ */
+- (NSDate *) dateBySettingUnit: (NSCalendarUnit)unit
+                         value: (NSInteger)v
+                        ofDate: (NSDate *)date
+                       options: (NSCalendarOptions)opts;
+
+/** Returns the moment on the day of date with the given time of day, or
+ * the next one which exists.
+ */
+- (NSDate *) dateBySettingHour: (NSInteger)h
+                        minute: (NSInteger)m
+                        second: (NSInteger)s
+                        ofDate: (NSDate *)date
+                       options: (NSCalendarOptions)opts;
+
+/** Returns YES when every component set in components has the same value
+ * in date.
+ */
+- (BOOL) date: (NSDate *)date matchesComponents: (NSDateComponents *)components;
 #endif
 
 @end

@@ -22,6 +22,7 @@
 */
 
 #import "common.h"
+#import "Foundation/NSAutoreleasePool.h"
 #import "Foundation/NSCalendar.h"
 #import "Foundation/NSCoder.h"
 #import "Foundation/NSDate.h"
@@ -2121,6 +2122,39 @@ toUnitGranularity: (NSCalendarUnit)unit
 #endif
 }
 
+- (void) enumerateDatesStartingAfterDate: (NSDate*)start
+                      matchingComponents: (NSDateComponents*)comps
+                                 options: (NSCalendarOptions)opts
+                              usingBlock: (GSCalendarEnumerationBlock)block
+{
+  NSDate	*date = RETAIN(start);
+  BOOL		stop = NO;
+
+  while (stop == NO)
+    {
+      NSAutoreleasePool	*pool = [NSAutoreleasePool new];
+      BOOL		exact = NO;
+      NSDate		*next;
+
+      next = [self _nextDateAfterDate: date
+                   matchingComponents: comps
+                              options: opts
+                                 keep: start
+                                exact: &exact];
+      if (next == nil)
+        {
+          stop = YES;
+        }
+      else
+        {
+          CALL_BLOCK(block, next, exact, &stop);
+          ASSIGN(date, next);
+        }
+      [pool drain];
+    }
+  RELEASE(date);
+}
+
 - (NSDate*) nextDateAfterDate: (NSDate*)date
            matchingComponents: (NSDateComponents*)comps
                       options: (NSCalendarOptions)options
@@ -2161,6 +2195,68 @@ toUnitGranularity: (NSCalendarUnit)unit
   return [self nextDateAfterDate: date
               matchingComponents: comps
                          options: options];
+}
+
+- (NSDate*) dateBySettingUnit: (NSCalendarUnit)unit
+                        value: (NSInteger)v
+                       ofDate: (NSDate*)date
+                      options: (NSCalendarOptions)opts
+{
+  if ([self component: unit fromDate: date] == v)
+    {
+      return date;
+    }
+  return [self nextDateAfterDate: date
+                    matchingUnit: unit
+                           value: v
+                         options: opts];
+}
+
+- (NSDate*) dateBySettingHour: (NSInteger)h
+                       minute: (NSInteger)m
+                       second: (NSInteger)s
+                       ofDate: (NSDate*)date
+                      options: (NSCalendarOptions)opts
+{
+  NSDate	*start = [self startOfDayForDate: date];
+
+  if (start == nil || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59)
+    {
+      return nil;
+    }
+  opts = (opts & (NSCalendarMatchStrictly | NSCalendarMatchLast))
+    | (opts & NSCalendarMatchStrictly ? 0 : NSCalendarMatchNextTime);
+  return [self nextDateAfterDate: [start dateByAddingTimeInterval: -0.001]
+                    matchingHour: h
+                          minute: m
+                          second: s
+                         options: opts];
+}
+
+- (BOOL) date: (NSDate*)date matchesComponents: (NSDateComponents*)components
+{
+  NSCalendarUnit	units = NSCalendarUnitEra | NSCalendarUnitYear
+    | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour
+    | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitWeekday
+    | NSCalendarUnitWeekdayOrdinal | NSCalendarUnitQuarter
+    | NSCalendarUnitWeekOfMonth | NSCalendarUnitWeekOfYear
+    | NSCalendarUnitYearForWeekOfYear | NSCalendarUnitNanosecond;
+  NSDateComponents	*comps = [self components: units fromDate: date];
+  NSCalendarUnit	u;
+
+  for (u = 1; u <= units; u <<= 1)
+    {
+      if (units & u)
+        {
+          NSInteger	v = [components valueForComponent: u];
+
+          if (v != NSDateComponentUndefined && v != [comps valueForComponent: u])
+            {
+              return NO;
+            }
+        }
+    }
+  return YES;
 }
 
 - (void) getEra: (NSInteger*)eraValuePointer
