@@ -268,7 +268,10 @@ int main()
   START_SET("NSCalendar 10.9 features")
     NSDateComponents	*c;
     NSDate		*d;
+    NSDate		*start;
+    NSTimeInterval	length;
     unsigned		i;
+    BOOL		ok;
 
     if (!NSCALENDAR_SUPPORTED)
       SKIP("NSCalendar not supported\nThe ICU library was not available when GNUstep-base was built")
@@ -321,6 +324,69 @@ int main()
 	  "-compareDate:toDate:toUnitGranularity: %.1f %.1f unit %lx",
 	  g->date1, g->date2, (unsigned long)g->unit);
       }
+
+    /* Weekends come from the locale's region. */
+    setup(@"UTC", @"en_US");
+    PASS(![cal isDateInWeekend: D(1710547199.0)],
+      "-isDateInWeekend: Friday 23:59:59 in the US");
+    PASS([cal isDateInWeekend: D(1710547200.0)],
+      "-isDateInWeekend: Saturday 00:00 in the US");
+    PASS([cal isDateInWeekend: D(1710719999.0)],
+      "-isDateInWeekend: Sunday 23:59:59 in the US");
+    PASS(![cal isDateInWeekend: D(1710720000.0)],
+      "-isDateInWeekend: Monday 00:00 in the US");
+    start = nil;
+    length = 0;
+    ok = [cal rangeOfWeekendStartDate: &start interval: &length
+      containingDate: D(1710687600.0)];
+    PASS(ok && is(start, 1710547200.0) && length == 172800.0,
+      "-rangeOfWeekendStartDate:interval:containingDate: Sunday");
+    start = nil;
+    length = -1;
+    ok = [cal rangeOfWeekendStartDate: &start interval: &length
+      containingDate: D(1710342000.0)];
+    PASS(!ok && start == nil && length == -1,
+      "-rangeOfWeekendStartDate:interval:containingDate: Wednesday");
+    ok = [cal nextWeekendStartDate: &start interval: &length options: 0
+      afterDate: D(1710342000.0)];
+    PASS(ok && is(start, 1710547200.0) && length == 172800.0,
+      "-nextWeekendStartDate:interval:options:afterDate: from Wednesday");
+    ok = [cal nextWeekendStartDate: &start interval: &length options: 0
+      afterDate: D(1710601200.0)];
+    PASS(ok && is(start, 1711152000.0) && length == 172800.0,
+      "-nextWeekendStartDate:interval:options:afterDate: from Saturday");
+    ok = [cal nextWeekendStartDate: &start interval: &length options: 0
+      afterDate: D(1710547200.0)];
+    PASS(ok && is(start, 1711152000.0),
+      "-nextWeekendStartDate:interval:options:afterDate: from its start");
+    ok = [cal nextWeekendStartDate: &start interval: &length
+      options: NSCalendarSearchBackwards afterDate: D(1710342000.0)];
+    PASS(ok && is(start, 1709942400.0) && length == 172800.0,
+      "-nextWeekendStartDate:interval:options:afterDate: back from Wednesday");
+    ok = [cal nextWeekendStartDate: &start interval: &length
+      options: NSCalendarSearchBackwards afterDate: D(1710601200.0)];
+    PASS(ok && is(start, 1709942400.0),
+      "-nextWeekendStartDate:interval:options:afterDate: back from Saturday");
+    setup(@"UTC", @"he_IL");
+    PASS(![cal isDateInWeekend: D(1710417600.0)],
+      "-isDateInWeekend: Thursday in Israel");
+    PASS([cal isDateInWeekend: D(1710504000.0)],
+      "-isDateInWeekend: Friday in Israel");
+    PASS([cal isDateInWeekend: D(1710590400.0)],
+      "-isDateInWeekend: Saturday in Israel");
+    PASS(![cal isDateInWeekend: D(1710676800.0)],
+      "-isDateInWeekend: Sunday in Israel");
+    ok = [cal rangeOfWeekendStartDate: &start interval: &length
+      containingDate: D(1710601200.0)];
+    PASS(ok && is(start, 1710460800.0) && length == 172800.0,
+      "-rangeOfWeekendStartDate:interval:containingDate: Israel's weekend"
+      " starts on Friday");
+    setup(@"America/New_York", @"en_US");
+    ok = [cal rangeOfWeekendStartDate: &start interval: &length
+      containingDate: D(1709996400.0)];
+    PASS(ok && is(start, 1709960400.0) && length == 169200.0,
+      "-rangeOfWeekendStartDate:interval:containingDate: a weekend losing"
+      " an hour");
 
     setup(@"Europe/Berlin", @"de_DE");
     {

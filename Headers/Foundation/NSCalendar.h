@@ -495,6 +495,26 @@ toUnitGranularity: (NSCalendarUnit)unit;
  */
 - (BOOL) isDateInTomorrow: (NSDate *)date;
 
+/** Returns YES when date falls within a weekend of the receiver's locale.
+ */
+- (BOOL) isDateInWeekend: (NSDate *)date;
+
+/** Returns by reference the start and length of the weekend containing
+ * date, or NO when date is not in a weekend.
+ */
+- (BOOL) rangeOfWeekendStartDate: (NSDate **)datep
+                        interval: (NSTimeInterval *)tip
+                  containingDate: (NSDate *)date;
+
+/** Returns by reference the start and length of the next weekend after
+ * date (or the one before it with NSCalendarSearchBackwards).  A weekend
+ * containing date is not returned.
+ */
+- (BOOL) nextWeekendStartDate: (NSDate **)datep
+                     interval: (NSTimeInterval *)tip
+                      options: (NSCalendarOptions)options
+                    afterDate: (NSDate *)date;
+
 /** Returns the difference between the dates the two sets of components
  * describe, in the given units.
  */
